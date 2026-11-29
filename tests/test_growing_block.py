@@ -2115,3 +2115,49 @@ class TestLinearGrowingBlock(TorchTestCase):
                     block.second_layer.eigenvalues_extension, torch.Tensor
                 )
                 self.assertIsNotNone(block.second_layer.extended_input_layer)
+
+    @unittest_parametrize(({"hidden_features": 0}, {"hidden_features": 2}))
+    def test_kfac_variant_ledoit_wolf(self, hidden_features: int = 0):
+        """Optimal updates run with the Ledoit-Wolf estimates of S and E.
+
+        Execution test: after accumulating the K-FAC statistics on a padded batch,
+        `compute_optimal_updates` with ``covariance_shrinkage="ledoit_wolf"`` and
+        ``fisher_shrinkage="ledoit_wolf"`` gives finite eigenvalues, and records the
+        two Ledoit-Wolf estimates under the key ``"shrinkage"`` of the spectra, on
+        both paths (``hidden_neurons == 0`` or not).
+        """
+        _, x, mask = self._padded_data()
+        block = self._build_block(hidden_features)
+        self._accumulate_kfac_reduce(block, x, mask)
+        block.compute_optimal_updates(
+            covariance_shrinkage="ledoit_wolf",
+            use_fisher=True,
+            fisher_shrinkage="ledoit_wolf",
+            collect_spectra=True,
+        )
+        eigenvalues = block.second_layer.eigenvalues_extension
+        assert isinstance(eigenvalues, torch.Tensor)
+        self.assertTrue(torch.isfinite(eigenvalues).all())
+        spectra = block.growth_spectra
+        assert spectra is not None
+        for matrix in ("matrix_s", "matrix_e"):
+            with self.subTest(matrix=matrix):
+                record = spectra["shrinkage"][matrix]
+                self.assertEqual(record["method"], "ledoit_wolf")
+                self.assertTrue(0.0 <= record["intensity"] <= 1.0)
+
+    @unittest_parametrize(({"hidden_features": 0}, {"hidden_features": 2}))
+    def test_kfac_variant_fixed_covariance_shrinkage(self, hidden_features: int = 0):
+        """A fixed covariance_shrinkage reaches the second layer on both paths
+        (``hidden_neurons == 0`` or not): the record of S is the fixed intensity.
+        """
+        _, x, mask = self._padded_data()
+        block = self._build_block(hidden_features)
+        self._accumulate_kfac_reduce(block, x, mask)
+        block.compute_optimal_updates(covariance_shrinkage=0.25, collect_spectra=True)
+        spectra = block.growth_spectra
+        assert spectra is not None
+        self.assertEqual(
+            spectra["shrinkage"],
+            {"matrix_s": {"method": "fixed", "intensity": 0.25}, "matrix_e": None},
+        )

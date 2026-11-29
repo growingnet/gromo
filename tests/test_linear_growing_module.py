@@ -15,8 +15,13 @@ from gromo.modules.linear_growing_module import (
     LinearMergeGrowingModule,
 )
 from gromo.utils.kfac import KFACVariant
+from gromo.utils.shrinkage import ShrinkageOption, fixed_shrinkage
 from gromo.utils.tensor_statistic import KroneckerFactorStatistic, TensorStatistic
-from gromo.utils.tools import optimal_delta, sqrt_inverse_matrix_semi_positive
+from gromo.utils.tools import (
+    compute_optimal_added_parameters,
+    optimal_delta,
+    sqrt_inverse_matrix_semi_positive,
+)
 from gromo.utils.utils import global_device, set_device
 from tests.torch_unittest import (
     GrowableIdentity,
@@ -1521,9 +1526,9 @@ class TestLinearGrowingModule(TestLinearGrowingModuleBase):
         )
         spectra = layer_out.growth_spectra
         assert spectra is not None
-        self.assertEqual(
-            set(spectra.keys()), {"delta", "matrix_s", "matrix_e", "extension"}
-        )
+        # Presence only, so that adding a key later does not break this test
+        for key in ("delta", "matrix_s", "matrix_e", "extension", "shrinkage"):
+            self.assertIn(key, spectra)
         self.assertIsNotNone(spectra["delta"])
         self.assertIsNotNone(spectra["matrix_s"])
         self.assertIsNone(spectra["matrix_e"])  # use_fisher is False
@@ -6175,6 +6180,303 @@ class TestKFACVariant(TorchTestCase):
             layer.set_kfac_variant(self.VARIANT)
         layer.set_kfac_variant(None)
         self.assertIsNone(layer.kfac_variant)
+
+
+class TestFactorShrinkage(TorchTestCase):
+    """Shrinkage of S (``covariance_shrinkage``) and E (``fisher_shrinkage``) in the
+    growth computations.
+
+    Two consecutive layers, ``first`` (3 -> 5, ReLU) and ``second`` (5 -> 2), with
+    the K-FAC variant on both: ``second.tensor_s`` is the A of the delta, and
+    ``first.tensor_s``, which is ``second.tensor_s_growth``, the A of the growth.
+    The statistics are accumulated on padded sequences with a mask, for the loss
+    of the outputs summed over the valid positions. Everything is in float64.
+
+    A shrunk matrix, with a fixed intensity c (`fixed_shrinkage`) or with the
+    Ledoit-Wolf estimate of its statistic, is whitened at the numerical floor only:
+    threshold 0.0 and no worst-case term.
+    """
+
+    LENGTHS = (2, 5, 1, 4, 3, 6, 2, 5, 4, 1, 3, 6)
+    MAX_LEN = 6
+    VARIANT = KFACVariant("reduce", "count_weighted")
+    CASES: tuple[tuple[ShrinkageOption, ShrinkageOption], ...] = (
+        (0.0, 0.0),
+        (0.3, 0.2),
+        ("ledoit_wolf", "ledoit_wolf"),
+        ("ledoit_wolf", 0.0),
+        (0.0, "ledoit_wolf"),
+        (0.3, "ledoit_wolf"),
+    )
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.addCleanup(torch.set_default_dtype, torch.get_default_dtype())
+        torch.set_default_dtype(torch.float64)
+        self.device = global_device()
+
+    def _layers(
+        self, variant: KFACVariant | None = VARIANT
+    ) -> tuple[LinearGrowingModule, LinearGrowingModule]:
+        """The two layers, with their statistics accumulated on one padded batch."""
+        torch.manual_seed(0)
+        first = LinearGrowingModule(
+            3,
+            5,
+            post_layer_function=torch.nn.ReLU(),
+            device=self.device,
+            name="first",
+        )
+        second = LinearGrowingModule(
+            5, 2, previous_module=first, device=self.device, name="second"
+        )
+        first.next_module = second
+        for module in (first, second):
+            module.set_kfac_variant(variant)
+            module.init_computation()
+        scales = torch.tensor([0.2, 1.0, 3.0], device=self.device)
+        x = 1.0 + scales * torch.randn(
+            len(self.LENGTHS), self.MAX_LEN, 3, device=self.device
+        )
+        mask = (
+            torch.arange(self.MAX_LEN, device=self.device)[None, :]
+            < torch.tensor(self.LENGTHS, device=self.device)[:, None]
+        )
+        out = second(first(x))
+        (out * mask.unsqueeze(-1)).sum(dim=1).pow(2).sum().backward()
+        for module in (first, second):
+            module.update_computation(position_mask=mask)
+        return first, second
+
+    @staticmethod
+    def _shrunk(
+        statistic: TensorStatistic, shrinkage: ShrinkageOption
+    ) -> tuple[torch.Tensor, bool]:
+        """The matrix of the statistic shrunk as asked, and whether it is shrunk."""
+        if shrinkage == "ledoit_wolf":
+            return statistic.estimate("ledoit_wolf"), True
+        if shrinkage == 0:
+            return statistic(), False
+        return fixed_shrinkage(statistic(), shrinkage), True  # type: ignore[arg-type]
+
+    def test_delta(self):
+        """With covariance_shrinkage, delta_raw is `optimal_delta` applied to the
+        shrunk S, fixed_shrinkage(S, c) or the Ledoit-Wolf estimate of
+        ``tensor_s``, and to M; it differs from the delta without shrinkage."""
+        _, second = self._layers()
+        plain, _ = optimal_delta(second.tensor_s(), second.tensor_m(), torch.float64)
+        for shrinkage in (0.3, "ledoit_wolf"):
+            with self.subTest(shrinkage=shrinkage):
+                second.compute_optimal_delta(
+                    covariance_shrinkage=shrinkage, dtype=torch.float64
+                )
+                matrix_s, _ = self._shrunk(second.tensor_s, shrinkage)
+                expected, _ = optimal_delta(
+                    matrix_s, second.tensor_m(), dtype=torch.float64
+                )
+                assert second.delta_raw is not None
+                self.assertAllClose(second.delta_raw, expected, atol=1e-12, rtol=1e-10)
+                self.assertFalse(torch.allclose(second.delta_raw, plain))
+
+    def test_growth(self):
+        """With covariance_shrinkage and fisher_shrinkage (fixed or Ledoit-Wolf,
+        use_fisher=True), alpha, omega and the eigenvalues equal
+        `compute_optimal_added_parameters` called on the shrunk S and E, with the
+        same N (tensor_n after the call), source dtype and statistical threshold,
+        and, for each shrunk matrix, the threshold 0.0 without worst-case term."""
+        _, second = self._layers()
+        for covariance_shrinkage, fisher_shrinkage in self.CASES:
+            with self.subTest(covariance=covariance_shrinkage, fisher=fisher_shrinkage):
+                alpha_weight, alpha_bias = second.compute_optimal_updates(
+                    dtype=torch.float64,
+                    use_fisher=True,
+                    covariance_shrinkage=covariance_shrinkage,
+                    fisher_shrinkage=fisher_shrinkage,
+                )
+                matrix_s, s_shrunk = self._shrunk(
+                    second.tensor_s_growth, covariance_shrinkage
+                )
+                matrix_e, e_shrunk = self._shrunk(
+                    second.covariance_loss_gradient, fisher_shrinkage
+                )
+                alpha, omega, eigenvalues = compute_optimal_added_parameters(
+                    matrix_s=matrix_s,
+                    matrix_n=second.tensor_n,
+                    numerical_threshold=0.0 if s_shrunk else None,
+                    statistical_threshold=1e-3,
+                    matrix_covariance_loss_gradient=matrix_e,
+                    e_numerical_threshold=0.0 if e_shrunk else None,
+                    source_dtype=torch.float64,
+                    worst_case_numerical_floor=not s_shrunk,
+                    e_worst_case_numerical_floor=not e_shrunk,
+                )
+                assert second.eigenvalues_extension is not None
+                assert second.extended_input_layer is not None
+                assert alpha_weight is not None and alpha_bias is not None
+                self.assertAllClose(
+                    second.eigenvalues_extension, eigenvalues, atol=1e-12, rtol=1e-10
+                )
+                self.assertAllClose(alpha_weight, alpha[:, :-1], atol=1e-12, rtol=1e-8)
+                self.assertAllClose(alpha_bias, alpha[:, -1], atol=1e-12, rtol=1e-8)
+                self.assertAllClose(
+                    second.extended_input_layer.weight, omega, atol=1e-12, rtol=1e-8
+                )
+
+    def test_thresholds(self):
+        """A shrunk S ignores numerical_threshold: with the median eigenvalue of S
+        as threshold, the whitening of S keeps fewer than d eigenvalues without
+        shrinkage, and all d with a fixed covariance_shrinkage."""
+        _, second = self._layers()
+        threshold = float(torch.linalg.eigvalsh(second.tensor_s_growth()).median())
+        for shrinkage in (0.0, 0.3):
+            with self.subTest(shrinkage=shrinkage):
+                second.compute_optimal_updates(
+                    numerical_threshold=threshold,
+                    covariance_shrinkage=shrinkage,
+                    collect_spectra=True,
+                    dtype=torch.float64,
+                )
+                assert second.growth_spectra is not None
+                spectrum = second.growth_spectra["matrix_s"]
+                if shrinkage == 0:
+                    self.assertLess(spectrum["kept"], spectrum["total"])
+                else:
+                    self.assertEqual(spectrum["kept"], spectrum["total"])
+                    self.assertEqual(spectrum["numerical_floor_terms"]["worst_case"], 0)
+
+    def test_only_s_shrunk_keeps_e_settings(self):
+        """When only S is shrunk, E keeps the user's threshold and worst-case term:
+        with the median eigenvalue of E as threshold, its whitening keeps fewer
+        eigenvalues than it has."""
+        _, second = self._layers()
+        threshold = float(
+            torch.linalg.eigvalsh(second.covariance_loss_gradient()).median()
+        )
+        second.compute_optimal_updates(
+            numerical_threshold=threshold,
+            use_fisher=True,
+            covariance_shrinkage=0.3,
+            collect_spectra=True,
+            dtype=torch.float64,
+        )
+        assert second.growth_spectra is not None
+        spectrum = second.growth_spectra["matrix_e"]
+        self.assertLess(spectrum["kept"], spectrum["total"])
+        self.assertGreater(spectrum["numerical_floor_terms"]["worst_case"], 0)
+
+    def test_logging(self):
+        """growth_spectra["shrinkage"] holds, for S and E, None when the matrix is not
+        shrunk or not used, the intensity of a fixed shrinkage, and the scalars of
+        the Ledoit-Wolf estimate stored by the statistic."""
+        first, second = self._layers()
+
+        def ledoit_wolf_record(statistic: TensorStatistic) -> dict:
+            assert isinstance(statistic, KroneckerFactorStatistic)
+            estimate = statistic.last_ledoit_wolf
+            assert estimate is not None
+            return {
+                "method": "ledoit_wolf",
+                "intensity": estimate.intensity,
+                "mean_eigenvalue": estimate.mean_eigenvalue,
+                "beta2": estimate.beta2,
+                "delta2": estimate.delta2,
+                "effective_samples": estimate.effective_samples,
+            }
+
+        for kwargs, expected in (
+            ({"use_fisher": True}, lambda: {"matrix_s": None, "matrix_e": None}),
+            (
+                {
+                    "use_fisher": True,
+                    "covariance_shrinkage": 0.3,
+                    "fisher_shrinkage": "ledoit_wolf",
+                },
+                lambda: {
+                    "matrix_s": {"method": "fixed", "intensity": 0.3},
+                    "matrix_e": ledoit_wolf_record(second.covariance_loss_gradient),
+                },
+            ),
+            (
+                {
+                    "use_fisher": True,
+                    "covariance_shrinkage": "ledoit_wolf",
+                    "fisher_shrinkage": 0.2,
+                },
+                lambda: {
+                    "matrix_s": ledoit_wolf_record(first.tensor_s),
+                    "matrix_e": {"method": "fixed", "intensity": 0.2},
+                },
+            ),
+            (
+                {
+                    "use_covariance": False,
+                    "covariance_shrinkage": "ledoit_wolf",
+                    "fisher_shrinkage": "ledoit_wolf",
+                },
+                lambda: {"matrix_s": None, "matrix_e": None},
+            ),
+        ):
+            with self.subTest(**kwargs):
+                second.compute_optimal_updates(
+                    collect_spectra=True, dtype=torch.float64, **kwargs
+                )
+                assert second.growth_spectra is not None
+                self.assertEqual(second.growth_spectra["shrinkage"], expected())
+
+    def test_no_effect_where_not_used(self):
+        """covariance_shrinkage has no effect when S is used neither in the delta
+        nor in the growth, and fisher_shrinkage none without use_fisher: the
+        eigenvalues are unchanged, even with "ledoit_wolf" on plain statistics."""
+        _, second = self._layers(variant=None)
+        options = {
+            "compute_delta": False,
+            "use_projection": False,
+            "use_covariance": False,
+            "dtype": torch.float64,
+        }
+        second.compute_optimal_updates(**options)
+        assert second.eigenvalues_extension is not None
+        expected = second.eigenvalues_extension.clone()
+        second.compute_optimal_updates(
+            covariance_shrinkage="ledoit_wolf", fisher_shrinkage="ledoit_wolf", **options
+        )
+        self.assertTrue(torch.equal(second.eigenvalues_extension, expected))
+
+    def test_ledoit_wolf_without_variant(self):
+        """Without K-FAC variant, "ledoit_wolf" raises ValueError, for S and for E,
+        in the delta and in the growth."""
+        _, second = self._layers(variant=None)
+        for kwargs in (
+            {"covariance_shrinkage": "ledoit_wolf"},
+            {"use_fisher": True, "fisher_shrinkage": "ledoit_wolf"},
+        ):
+            for compute_delta in (True, False):
+                with self.subTest(compute_delta=compute_delta, **kwargs):
+                    with self.assertRaisesRegex(ValueError, "K-FAC variant"):
+                        second.compute_optimal_updates(
+                            compute_delta=compute_delta, use_projection=False, **kwargs
+                        )
+
+    def test_invalid_values(self):
+        """A negative fisher_shrinkage, silently ignored before, raises ValueError,
+        even without use_fisher; so do a covariance_shrinkage above 1 and an
+        unknown string, in the delta and in the growth."""
+        _, second = self._layers()
+        for kwargs in (
+            {"fisher_shrinkage": -0.1},
+            {"use_fisher": True, "fisher_shrinkage": -0.1},
+            {"covariance_shrinkage": 1.5},
+            {"covariance_shrinkage": "unknown"},
+        ):
+            with self.subTest(**kwargs):
+                with self.assertRaises(ValueError):
+                    second.compute_optimal_delta(**kwargs)  # type: ignore[arg-type]
+                with self.assertRaises(ValueError):
+                    second.compute_optimal_updates(
+                        compute_delta=False,
+                        use_projection=False,
+                        **kwargs,  # type: ignore[arg-type]
+                    )
 
 
 if __name__ == "__main__":

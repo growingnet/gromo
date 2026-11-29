@@ -20,6 +20,7 @@ from gromo.modules.linear_growing_module import (
     LinearGrowingModule,
     LinearMergeGrowingModule,
 )
+from gromo.utils.shrinkage import ShrinkageOption
 from gromo.utils.tools import lecun_normal_
 from gromo.utils.training_utils import evaluate_extended_dataset
 from gromo.utils.utils import (
@@ -206,8 +207,9 @@ class GrowingDAG(nx.DiGraph, GrowingContainer):
         return_deltas: bool = False,
         force_pseudo_inverse: bool = False,
         use_fisher: bool = False,
-        fisher_shrinkage: float = 0.0,  # noqa: ARG002
+        fisher_shrinkage: ShrinkageOption = 0.0,  # noqa: ARG002
         worst_case_numerical_floor: bool = True,
+        covariance_shrinkage: ShrinkageOption = 0.0,
     ):
         """Compute optimal delta for growth procedure for all nodes
 
@@ -222,19 +224,22 @@ class GrowingDAG(nx.DiGraph, GrowingContainer):
             matrix is invertible, by default False
         use_fisher : bool
             not supported for GrowingDAG, see Raises.
-        fisher_shrinkage : float
+        fisher_shrinkage : ShrinkageOption
             not supported for GrowingDAG, see Raises.
         worst_case_numerical_floor : bool
             whether the numerical floor of the pseudo-inverses includes its
             worst-case term (see `optimal_delta`), by default True
+        covariance_shrinkage : ShrinkageOption
+            only 0.0, by default, is supported for GrowingDAG, see Raises.
 
         Raises
         ------
         NotImplementedError
-            if ``use_fisher`` is True: delta computation for DAG nodes goes
-            through ``MergeGrowingModule.compute_optimal_delta``, which
-            aggregates deltas across all incoming edges and has no
-            gradient-covariance (Fisher) statistic of its own.
+            if ``use_fisher`` is True or ``covariance_shrinkage`` is not 0: delta
+            computation for DAG nodes goes through
+            ``MergeGrowingModule.compute_optimal_delta``, which aggregates deltas
+            across all incoming edges and has no gradient-covariance (Fisher)
+            statistic of its own, nor a shrinkage of S.
         """
         if use_fisher:
             raise NotImplementedError(
@@ -243,6 +248,12 @@ class GrowingDAG(nx.DiGraph, GrowingContainer):
                 "MergeGrowingModule.compute_optimal_delta, which aggregates "
                 "deltas across all incoming edges and has no gradient-covariance "
                 "(Fisher) statistic of its own."
+            )
+        if covariance_shrinkage != 0:
+            raise NotImplementedError(
+                "covariance_shrinkage is not supported for GrowingDAG: delta "
+                "computation for DAG nodes goes through "
+                "MergeGrowingModule.compute_optimal_delta, which does not shrink S."
             )
         for node_module in self.get_all_node_modules():
             if node_module._name == self.root:

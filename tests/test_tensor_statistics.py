@@ -3,6 +3,7 @@ from unittest import TestCase, main
 import torch
 from torch.utils.data import DataLoader, TensorDataset
 
+from gromo.utils.shrinkage import fixed_shrinkage
 from gromo.utils.tensor_statistic import (
     TensorStatistic,
     TensorStatiticWithEstimationError,
@@ -234,6 +235,55 @@ class TestTensorStatiticWithEstimationError(TestTensorStatistic):
             mean_statistic.update(x=batch)
 
         self.assertFalse(mean_statistic._compute_trace)
+
+
+class TestTensorStatisticEstimate(TestCase):
+    """estimate(shrinkage) of a plain TensorStatistic: the second moment
+    S = (1/N) sum_n x_n x_n^T, shrunk with a fixed intensity or not at all."""
+
+    def setUp(self) -> None:
+        torch.manual_seed(0)
+        x = torch.randn(20, 4, dtype=torch.float64)
+        self.statistic = TensorStatistic(
+            shape=(4, 4), update_function=lambda: (x.T @ x, x.shape[0]), name="S"
+        )
+        self.statistic.updated = False
+        self.statistic.update()
+
+    def test_no_shrinkage(self):
+        """0.0, the default, gives S bit for bit."""
+        for estimate in (self.statistic.estimate(), self.statistic.estimate(0.0)):
+            self.assertTrue(torch.equal(estimate, self.statistic()))
+
+    def test_fixed_shrinkage(self):
+        """A float c in (0, 1] gives fixed_shrinkage(S, c)."""
+        for intensity in (0.3, 1.0):
+            with self.subTest(intensity=intensity):
+                self.assertTrue(
+                    torch.equal(
+                        self.statistic.estimate(intensity),
+                        fixed_shrinkage(self.statistic(), intensity),
+                    )
+                )
+
+    def test_invalid_options(self):
+        """ "ledoit_wolf" (no per-sequence samples), an unknown string and a float
+        outside [0, 1] raise ValueError; the message of "ledoit_wolf" points to the
+        K-FAC variants."""
+        with self.assertRaisesRegex(ValueError, "K-FAC variant"):
+            self.statistic.estimate("ledoit_wolf")
+        for shrinkage in ("unknown", -0.1, 1.5):
+            with self.subTest(shrinkage=shrinkage):
+                with self.assertRaises(ValueError):
+                    self.statistic.estimate(shrinkage)  # type: ignore[arg-type]
+
+    def test_not_computed(self):
+        """Before any update, estimate raises ValueError, as __call__."""
+        self.statistic.reset()
+        for shrinkage in (0.0, 0.5):
+            with self.subTest(shrinkage=shrinkage):
+                with self.assertRaises(ValueError):
+                    self.statistic.estimate(shrinkage)
 
 
 if __name__ == "__main__":

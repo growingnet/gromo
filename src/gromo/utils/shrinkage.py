@@ -9,6 +9,8 @@ eigenvalue to at least tau * tr(M) / d.
 
 Provide:
 
+- `ShrinkageOption` and `check_shrinkage`, the shrinkage asked for a statistic: none,
+  a fixed intensity, or the Ledoit-Wolf estimate;
 - `fixed_shrinkage`, the shrinkage with a given intensity;
 - `weighted_ledoit_wolf` and `LedoitWolfEstimate`, the Ledoit-Wolf estimate of the
   intensity for a weighted mean of matrices;
@@ -18,8 +20,38 @@ Provide:
 """
 
 from dataclasses import dataclass
+from typing import Literal
 
 import torch
+
+
+# A float in [0, 1] is a fixed intensity (0 for no shrinkage); "ledoit_wolf" asks for
+# the Ledoit-Wolf estimate of the intensity.
+ShrinkageOption = float | Literal["ledoit_wolf"]
+
+
+def check_shrinkage(shrinkage: ShrinkageOption) -> None:
+    """Check a shrinkage option.
+
+    Parameters
+    ----------
+    shrinkage: ShrinkageOption
+        a fixed intensity in [0, 1], 0 for no shrinkage, or ``"ledoit_wolf"``
+
+    Raises
+    ------
+    ValueError
+        if the option is a float outside [0, 1] or a string other than
+        ``"ledoit_wolf"``
+    """
+    if isinstance(shrinkage, str):
+        if shrinkage != "ledoit_wolf":
+            raise ValueError(
+                f"Unknown shrinkage {shrinkage!r}, expected a float in [0, 1] or "
+                f"'ledoit_wolf'."
+            )
+    elif not 0.0 <= shrinkage <= 1.0:
+        raise ValueError(f"A shrinkage intensity must be in [0, 1], got {shrinkage}.")
 
 
 def fixed_shrinkage(matrix: torch.Tensor, intensity: float) -> torch.Tensor:
@@ -199,6 +231,10 @@ class ReduceMoments:
     same origin. An origin close to their mean (e.g. a shift estimated on the first
     batch) keeps the terms of the formula from cancelling, which matters in float32.
 
+    Q, the only d x d accumulator, can be left out (None) when the fourth moment is
+    only needed about the origin, where it is s_4; `reduce_fourth_moment` then
+    raises.
+
     Attributes
     ----------
     sum_weights: torch.Tensor
@@ -213,8 +249,8 @@ class ReduceMoments:
         s_3, of shape (d,)
     sum_fourth_powers: torch.Tensor
         s_4, of shape ()
-    sum_outer_products: torch.Tensor
-        Q, of shape (d, d)
+    sum_outer_products: torch.Tensor | None
+        Q, of shape (d, d), or None when it is not accumulated
     """
 
     sum_weights: torch.Tensor
@@ -223,7 +259,7 @@ class ReduceMoments:
     sum_squared_norms: torch.Tensor
     sum_squared_norm_vectors: torch.Tensor
     sum_fourth_powers: torch.Tensor
-    sum_outer_products: torch.Tensor
+    sum_outer_products: torch.Tensor | None
 
     @classmethod
     def zeros(
@@ -231,6 +267,7 @@ class ReduceMoments:
         dimension: int,
         dtype: torch.dtype,
         device: torch.device | str | None = None,
+        outer_products: bool = True,
     ) -> "ReduceMoments":
         """Create empty accumulators.
 
@@ -242,6 +279,8 @@ class ReduceMoments:
             dtype of the accumulators
         device: torch.device | str | None
             device of the accumulators
+        outer_products: bool
+            whether to accumulate Q; if False, `sum_outer_products` is None
 
         Returns
         -------
@@ -255,8 +294,10 @@ class ReduceMoments:
             sum_squared_norms=torch.zeros((), dtype=dtype, device=device),
             sum_squared_norm_vectors=torch.zeros(dimension, dtype=dtype, device=device),
             sum_fourth_powers=torch.zeros((), dtype=dtype, device=device),
-            sum_outer_products=torch.zeros(
-                dimension, dimension, dtype=dtype, device=device
+            sum_outer_products=(
+                torch.zeros(dimension, dimension, dtype=dtype, device=device)
+                if outer_products
+                else None
             ),
         )
 
@@ -300,9 +341,11 @@ class ReduceMoments:
             (self.sum_squared_norms, squared_weights @ squared_norms),
             (self.sum_squared_norm_vectors, (squared_weights * squared_norms) @ vectors),
             (self.sum_fourth_powers, squared_weights @ squared_norms.square()),
-            (self.sum_outer_products, vectors.T @ (squared_weights[:, None] * vectors)),
         ):
             accumulator.add_(term.to(accumulator.dtype))
+        if self.sum_outer_products is not None:
+            term = vectors.T @ (squared_weights[:, None] * vectors)
+            self.sum_outer_products.add_(term.to(self.sum_outer_products.dtype))
 
 
 def reduce_fourth_moment(
@@ -327,7 +370,7 @@ def reduce_fourth_moment(
     Parameters
     ----------
     moments: ReduceMoments
-        accumulators of the vectors x_n and their weights nu_n
+        accumulators of the vectors x_n and their weights nu_n, Q included
     centre: torch.Tensor
         centre c, of shape (d,)
     dtype: torch.dtype
@@ -341,12 +384,18 @@ def reduce_fourth_moment(
     Raises
     ------
     ValueError
-        if the centre is not of shape (d,)
+        if the centre is not of shape (d,), or if Q is missing
+        (`sum_outer_products` is None)
     """
     if centre.shape != moments.sum_vectors.shape:
         raise ValueError(
             f"The centre must be of shape {tuple(moments.sum_vectors.shape)}, got "
             f"{tuple(centre.shape)}."
+        )
+    if moments.sum_outer_products is None:
+        raise ValueError(
+            "The moments do not hold Q (sum_outer_products is None): set it before "
+            "computing the fourth moment."
         )
     c = centre.to(dtype=dtype, device=moments.sum_vectors.device)
     squared_norm_c = c @ c

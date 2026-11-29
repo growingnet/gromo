@@ -1319,6 +1319,39 @@ class TestConv2dGrowingModule(TestConv2dGrowingModuleBase):
         assert isinstance(demo_out.extended_input_layer, torch.nn.Conv2d)
         self.assertTrue(torch.isfinite(demo_out.extended_input_layer.weight).all())
 
+    def test_covariance_shrinkage(self):
+        """A fixed covariance_shrinkage shrinks S, recorded in the spectra, which is
+        then whitened at the floor and keeps all its directions; "ledoit_wolf"
+        raises ValueError, in the delta and in the growth, as convolutions have no
+        K-FAC variant."""
+        if self._tested_class is Conv2dGrowingModule:
+            self.skipTest("Conv2dGrowingModule does not compute neuron extensions.")
+        demo_in, demo_out = self.demo_couple[True]
+        demo_out.init_computation()
+        y = demo_out(demo_in(self.input_x))
+        torch.nn.functional.mse_loss(y, torch.zeros_like(y)).backward()
+        demo_out.update_computation()
+
+        demo_out.compute_optimal_updates(covariance_shrinkage=0.3, collect_spectra=True)
+        assert demo_out.growth_spectra is not None
+        self.assertEqual(
+            demo_out.growth_spectra["shrinkage"]["matrix_s"],
+            {"method": "fixed", "intensity": 0.3},
+        )
+        matrix_s = demo_out.growth_spectra["matrix_s"]
+        self.assertEqual(matrix_s["kept"], matrix_s["total"])
+        assert isinstance(demo_out.extended_input_layer, torch.nn.Conv2d)
+        self.assertTrue(torch.isfinite(demo_out.extended_input_layer.weight).all())
+
+        for compute_delta in (True, False):
+            with self.subTest(compute_delta=compute_delta):
+                with self.assertRaises(ValueError):
+                    demo_out.compute_optimal_updates(
+                        compute_delta=compute_delta,
+                        use_projection=False,
+                        covariance_shrinkage="ledoit_wolf",
+                    )
+
 
 class TestFullConv2dGrowingModule(TestConv2dGrowingModule):
     _tested_class = FullConv2dGrowingModule

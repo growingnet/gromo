@@ -11,6 +11,7 @@ from gromo.modules.linear_growing_module import (
     LinearMergeGrowingModule,
 )
 from gromo.utils.kfac import KFACVariant
+from gromo.utils.shrinkage import ShrinkageOption
 from gromo.utils.tensor_statistic import TensorStatistic
 from gromo.utils.tools import (
     KnownThresholdRuleName,
@@ -1909,9 +1910,10 @@ class RestrictedConv2dGrowingModule(Conv2dGrowingModule):
         use_projection: bool = True,
         ignore_singular_values: bool = False,
         use_fisher: bool = False,
-        fisher_shrinkage: float = 0.0,
+        fisher_shrinkage: ShrinkageOption = 0.0,
         collect_spectra: bool = False,
         worst_case_numerical_floor: bool = True,
+        covariance_shrinkage: ShrinkageOption = 0.0,
     ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor, torch.Tensor]:
         """
         Compute the optimal added parameters to extend the input layer.
@@ -1950,17 +1952,21 @@ class RestrictedConv2dGrowingModule(Conv2dGrowingModule):
         use_fisher: bool
             if True, use the empirical Fisher / gradient covariance as
             preconditioner on the output side.
-        fisher_shrinkage: float
-            shrinkage intensity alpha in [0, 1]. If > 0, replace E by the
-            Ledoit-Wolf-style convex combination
-            (1 - alpha) * E + alpha * tr(E)/d * I and whiten it at
-            the numerical floor without its worst-case term. Only has an effect
-            when ``use_fisher`` is True.
+        fisher_shrinkage: ShrinkageOption
+            shrinkage of E: 0.0 for none, an intensity in (0, 1], or
+            ``"ledoit_wolf"`` (see `GrowingModule._auxiliary_compute_alpha_omega`).
+            A shrunk E is whitened at the numerical floor without its worst-case
+            term. Only has an effect when ``use_fisher`` is True.
         collect_spectra: bool
             if True, record the growth spectra in ``self.growth_spectra``
         worst_case_numerical_floor: bool
             whether the numerical floor includes its worst-case term, the default
             tolerance of `torch.linalg.pinv` (see `numerical_floor_terms`)
+        covariance_shrinkage: ShrinkageOption
+            shrinkage of S, with the same values and the same whitening as
+            ``fisher_shrinkage``. ``"ledoit_wolf"`` needs a K-FAC variant, which
+            convolutions do not support. Only has an effect when
+            ``use_covariance`` is True.
 
         Returns
         -------
@@ -1987,6 +1993,7 @@ class RestrictedConv2dGrowingModule(Conv2dGrowingModule):
             fisher_shrinkage=fisher_shrinkage,
             collect_spectra=collect_spectra,
             worst_case_numerical_floor=worst_case_numerical_floor,
+            covariance_shrinkage=covariance_shrinkage,
         )
 
         k = self.eigenvalues_extension.shape[0]
@@ -2419,9 +2426,10 @@ class FullConv2dGrowingModule(Conv2dGrowingModule):
         use_projection: bool = True,
         ignore_singular_values: bool = False,
         use_fisher: bool = False,
-        fisher_shrinkage: float = 0.0,  # noqa: ARG002
+        fisher_shrinkage: ShrinkageOption = 0.0,  # noqa: ARG002
         collect_spectra: bool = False,
         worst_case_numerical_floor: bool = True,
+        covariance_shrinkage: ShrinkageOption = 0.0,
     ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor, torch.Tensor]:
         """
         Compute the optimal added parameters to extend the input layer.
@@ -2462,7 +2470,7 @@ class FullConv2dGrowingModule(Conv2dGrowingModule):
             preconditioner. Not supported for FullConv2dGrowingModule because
             the SVD output dimension is `out_channels * k_h * k_w`, not
             `out_channels`.
-        fisher_shrinkage: float
+        fisher_shrinkage: ShrinkageOption
             accepted for interface compatibility; has no effect since
             ``use_fisher`` is not supported here (see Raises).
         collect_spectra: bool
@@ -2470,6 +2478,12 @@ class FullConv2dGrowingModule(Conv2dGrowingModule):
         worst_case_numerical_floor: bool
             whether the numerical floor includes its worst-case term, the default
             tolerance of `torch.linalg.pinv` (see `numerical_floor_terms`)
+        covariance_shrinkage: ShrinkageOption
+            shrinkage of S: 0.0 for none, an intensity in (0, 1], or
+            ``"ledoit_wolf"``, which needs a K-FAC variant, which convolutions do
+            not support (see `GrowingModule._auxiliary_compute_alpha_omega`). A
+            shrunk S is whitened at the numerical floor without its worst-case
+            term. Only has an effect when ``use_covariance`` is True.
 
         Returns
         -------
@@ -2503,6 +2517,7 @@ class FullConv2dGrowingModule(Conv2dGrowingModule):
             ignore_singular_values=ignore_singular_values,
             collect_spectra=collect_spectra,
             worst_case_numerical_floor=worst_case_numerical_floor,
+            covariance_shrinkage=covariance_shrinkage,
         )
 
         k = self.eigenvalues_extension.shape[0]

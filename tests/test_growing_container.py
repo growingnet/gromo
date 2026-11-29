@@ -622,8 +622,10 @@ class TestContainerKFACVariant(TorchTestCase):
         """The implemented K-FAC variant, (reduce, count_weighted)."""
         return KFACVariant("reduce", "count_weighted")
 
-    def _build(self):
-        """Two-layer token-level MLP (3 -> 5 -> K) with a container around it."""
+    def _build(self, n_classes: int | None = None):
+        """Two-layer token-level MLP (3 -> 5 -> K) with a container around it, K being
+        ``self.n_classes`` unless n_classes is given."""
+        n_classes = self.n_classes if n_classes is None else n_classes
         torch.manual_seed(0)
         first = LinearGrowingModule(
             3,
@@ -634,13 +636,13 @@ class TestContainerKFACVariant(TorchTestCase):
         )
         second = LinearGrowingModule(
             5,
-            self.n_classes,
+            n_classes,
             previous_module=first,
             device=global_device(),
             name="second",
         )
         first.next_module = second
-        container = GrowingContainer(3, self.n_classes, device=global_device())
+        container = GrowingContainer(3, n_classes, device=global_device())
         container.first = first
         container.second = second
         container._growing_layers = [first, second]
@@ -799,6 +801,77 @@ class TestContainerKFACVariant(TorchTestCase):
         denominator = float(sum(r**2 for r in lengths))
         A_expected = u.T @ u / denominator
         self.assertAllClose(first.tensor_s(), A_expected, atol=1e-5, rtol=1e-5)
+
+    def _accumulate_classifier(
+        self, n_classes: int, true_fisher: bool
+    ) -> tuple[GrowingContainer, LinearGrowingModule]:
+        """Pooled sequence classifier with the K-FAC variant, whose statistics are
+        accumulated on a padded batch, with the empirical or the true Fisher.
+
+        Returns
+        -------
+        tuple[GrowingContainer, LinearGrowingModule]
+            the container and its second layer
+        """
+        lengths = [2, 5, 1, 4, 3, 6, 2, 5]
+        N, R = len(lengths), max(lengths)
+        torch.manual_seed(1)
+        x = torch.randn(N, R, 3, device=global_device())
+        mask = torch.arange(R, device=global_device())[None, :] < torch.tensor(
+            lengths, device=global_device()
+        ).unsqueeze(1)
+        container, first, second = self._build(n_classes)
+        container.set_kfac_variant(self._variant())
+        container.init_computation()
+        logits = (second(first(x)) * mask.unsqueeze(-1)).sum(dim=1)
+        labels = torch.randint(0, n_classes, (N,), device=global_device())
+        loss = torch.nn.functional.cross_entropy(logits, labels, reduction="sum") / N
+        if true_fisher:
+            container.update_computation_true_fisher(
+                loss, logits, loss_normalization=float(N), position_mask=mask
+            )
+        else:
+            loss.backward()
+            container.update_computation(position_mask=mask)
+        return container, second
+
+    def test_ledoit_wolf_with_kfac_variant(self):
+        """Execution test: with the K-FAC variant, compute_optimal_updates of the
+        container, with the Ledoit-Wolf estimates of S and E, gives finite
+        eigenvalues and records the estimates, for the empirical Fisher (3 classes)
+        and the true Fisher of a binary classifier (a single backward pass)."""
+        for n_classes, true_fisher in ((3, False), (2, True)):
+            with self.subTest(n_classes=n_classes, true_fisher=true_fisher):
+                container, second = self._accumulate_classifier(n_classes, true_fisher)
+                container.compute_optimal_updates(
+                    covariance_shrinkage="ledoit_wolf",
+                    use_fisher=True,
+                    fisher_shrinkage="ledoit_wolf",
+                    collect_spectra=True,
+                )
+                eigenvalues = second.eigenvalues_extension
+                assert isinstance(eigenvalues, torch.Tensor)
+                self.assertTrue(torch.isfinite(eigenvalues).all())
+                assert second.growth_spectra is not None
+                for matrix in ("matrix_s", "matrix_e"):
+                    record = second.growth_spectra["shrinkage"][matrix]
+                    self.assertEqual(record["method"], "ledoit_wolf")
+
+    def test_ledoit_wolf_true_fisher_more_classes(self):
+        """The true Fisher of 3 classes accumulates B over 2 backward passes, the
+        second with count_samples=False: the Ledoit-Wolf estimate of B raises
+        ValueError, while that of S and a fixed shrinkage of B still work."""
+        container, second = self._accumulate_classifier(3, true_fisher=True)
+        with self.assertRaises(ValueError):
+            container.compute_optimal_updates(
+                use_fisher=True, fisher_shrinkage="ledoit_wolf"
+            )
+        container.compute_optimal_updates(
+            covariance_shrinkage="ledoit_wolf", use_fisher=True, fisher_shrinkage=0.1
+        )
+        eigenvalues = second.eigenvalues_extension
+        assert isinstance(eigenvalues, torch.Tensor)
+        self.assertTrue(torch.isfinite(eigenvalues).all())
 
 
 if __name__ == "__main__":

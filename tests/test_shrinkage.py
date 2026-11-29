@@ -1,5 +1,6 @@
 """Tests of gromo.utils.shrinkage."""
 
+import dataclasses
 import math
 import unittest
 
@@ -8,6 +9,7 @@ import torch
 from gromo.utils.shrinkage import (
     LedoitWolfEstimate,
     ReduceMoments,
+    check_shrinkage,
     fixed_shrinkage,
     reduce_fourth_moment,
     weighted_ledoit_wolf,
@@ -41,6 +43,21 @@ def weighted_estimate(z: torch.Tensor, nu: torch.Tensor) -> LedoitWolfEstimate:
 def random_weights(n: int, generator: torch.Generator | None = None) -> torch.Tensor:
     """Weights nu_n uniform in [1, 10]."""
     return 1 + 9 * torch.rand(n, generator=generator, dtype=DTYPE)
+
+
+class TestCheckShrinkage(TorchTestCase):
+    def test_valid_options(self) -> None:
+        """Floats of [0, 1], bounds included, and "ledoit_wolf" are accepted."""
+        for shrinkage in (0.0, 0, 0.3, 1.0, "ledoit_wolf"):
+            with self.subTest(shrinkage=shrinkage):
+                check_shrinkage(shrinkage)
+
+    def test_invalid_options(self) -> None:
+        """A float outside [0, 1], NaN or another string raise ValueError."""
+        for shrinkage in (-0.1, 1.5, math.nan, "ledoit-wolf", "fixed"):
+            with self.subTest(shrinkage=shrinkage):
+                with self.assertRaises(ValueError):
+                    check_shrinkage(shrinkage)  # type: ignore[arg-type]
 
 
 class TestFixedShrinkage(TorchTestCase):
@@ -415,6 +432,39 @@ class TestReduceFourthMoment(TorchTestCase):
                     moments.add(vectors.to(DTYPE), weights)
         with self.assertRaises(ValueError):
             reduce_fourth_moment(moments, torch.zeros(self.d + 1))
+
+    def test_without_outer_products(self) -> None:
+        """Without Q (outer_products=False), `add` accumulates the other sums as with
+        Q, and `reduce_fourth_moment` raises ValueError until Q is set; with
+        Q = sum_n nu_n^2 x_n x_n^T set by `dataclasses.replace`, it gives the same
+        result as the full moments."""
+        full = self.accumulate(self.x, self.nu)
+        without = ReduceMoments.zeros(self.d, dtype=DTYPE, outer_products=False)
+        for x_batch, nu_batch in zip(
+            self.x.split([7, 10, 13]), self.nu.split([7, 10, 13]), strict=True
+        ):
+            without.add(x_batch, nu_batch)
+        self.assertIsNone(without.sum_outer_products)
+        for name in (
+            "sum_weights",
+            "sum_squared_weights",
+            "sum_vectors",
+            "sum_squared_norms",
+            "sum_squared_norm_vectors",
+            "sum_fourth_powers",
+        ):
+            with self.subTest(accumulator=name):
+                self.assertTrue(torch.equal(getattr(without, name), getattr(full, name)))
+        centre = self.x.mean(dim=0)
+        with self.assertRaises(ValueError):
+            reduce_fourth_moment(without, centre)
+        outer = (self.nu.square()[:, None] * self.x).T @ self.x
+        completed = dataclasses.replace(without, sum_outer_products=outer)
+        self.assertAlmostEqual(
+            reduce_fourth_moment(completed, centre),
+            reduce_fourth_moment(full, centre),
+            delta=1e-12 * reduce_fourth_moment(full, centre),
+        )
 
 
 if __name__ == "__main__":
