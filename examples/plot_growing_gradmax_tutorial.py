@@ -12,43 +12,19 @@ The core configuration is:
 - ``alpha_zero=True``: keep the incoming weights of newly added neurons at zero
 - ``use_projection=False``: use the raw gradient signal instead of the projected one
 
-In practice, this gives a simple and robust growth loop:
+To remind the reader, the different steps of a growth loop are:
 
 1. train a small network,
 2. gather growth statistics,
 3. compute a GradMax update,
-4. run a short line search on the scaling factor,
+4. perform the gradmax normalization,
 5. apply the growth.
 
 Because GradMax keeps the incoming weights of the new neurons at zero, the
 proposal is function-preserving at insertion time. In this example the line
 search is therefore mostly a sanity check; the new capacity becomes useful
 after subsequent training.
-
-Tutorial Overview
------------------
-
-In this notebook, we will:
-
-1. Set up the environment
-2. Create a small ``GrowingMLP`` model
-3. Define training, evaluation, and growth functions
-4. Iteratively train and grow the network
-
-This process is presented for the ``GrowingMLP`` structure but it can be
-generalized to other structures like a ResNet, a MLP Mixer, etc.
-The model is intentionally small so the example stays readable and fast
-enough for documentation builds.
-
-Let's get started!
-
-Step 1: Environment Setup and Imports
---------------------------------------
-
-First, we import the necessary libraries:
 """
-
-###############################################################################
 import matplotlib.pyplot as plt
 import torch
 from helpers.synthetic_data import MultiSinDataloader
@@ -112,6 +88,13 @@ def grow_with_gradmax(
         ignore_singular_values=True,
     )
     model.dummy_select_update()
+
+
+    # Normalize the optimal updates using GradMax normalization
+    model._growing_layers[0].normalize_optimal_updates(
+            normalization_type="gradmax_normalization",
+            gradmax_scale=1.0,
+        )
 
     best_loss = float("inf")
     best_scale = 0.0
@@ -259,17 +242,18 @@ def main() -> None:
     device = global_device()
     print(f"Using device: {device}")
 
-    ###############################################################################
-    # Step 3: Define the data loaders
-    # --------------------------------
-    #
-    # We use a custom dataloader with synthetic data for training and testing.
-    #
-    # The input :math:`x \sim \mathcal{N}(0_k, 1_k)` and the target is defined as:
-    #
-    # .. math:: y[d] = \sum_{i=1}^{k} \sin(i x[i] + d)
-
-    ###############################################################################
+###############################################################################
+# Step 3: Define the data loaders
+# --------------------------------
+#
+# We use a custom dataloader with synthetic data for training and testing.
+#
+# The input :math:`x \sim \mathcal{N}(0_k, 1_k)` and the target is defined as:
+#
+# .. math::
+#
+#   y[d] = \sum_{i=1}^{k} \sin(i x[i] + d)
+###############################################################################
 
     in_features = 10
     out_features = 3
@@ -296,21 +280,20 @@ def main() -> None:
         device=device,
     )
 
-    ###############################################################################
-    # Step 4: Create the Initial Model
-    # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-    #
-    # Now we create our ``GrowingMLP`` model with:
-    #
-    # - **Input size**: 10 (features)
-    # - **Output size**: 3 (targets)
-    # - **Hidden size**: 2 neurons (intentionally small - we'll grow it!)
-    # - **Number of hidden layers**: 2
-    #
-    # Starting with such a small network demonstrates how GroMo can grow the
-    # architecture from minimal capacity.
-
-    ###############################################################################
+###############################################################################
+# Step 4: Create the Initial Model
+# --------------------------------
+#
+# Now we create our ``GrowingMLP`` model with:
+#
+# - **Input size**: 10 (features)
+# - **Output size**: 3 (targets)
+# - **Hidden size**: 2 neurons (intentionally small - we'll grow it!)
+# - **Number of hidden layers**: 2
+#
+# Starting with such a small network demonstrates how GroMo can grow the
+# architecture from minimal capacity.
+###############################################################################
     model = GrowingMLP(
         in_features=in_features,
         out_features=out_features,
@@ -328,28 +311,10 @@ def main() -> None:
         "step_type": [],
     }
 
-    ###############################################################################
-    # Step 5: Training Loop with Growth
-    # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-    #
-    # Now comes the exciting part! We run an iterative process that alternates
-    # between:
-    #
-    # 1. **Training**: Standard gradient descent to improve the current network
-    # 2. **Growing**: Adding new neurons to increase capacity
-    #
-    # **What to observe:**
-    #
-    # - The model starts very small (only 4 hidden neurons, 2 per hidden layer)
-    # - After each growth step, the model architecture changes (more neurons are
-    #   added)
-    # - Test loss should decrease as the network gains capacity
-    # - The line search output shows how different scaling factors affect
-    #   performance
-    #
-    # Watch how the network progressively grows and improves!
-
-    ###############################################################################
+###############################################################################
+# Step 5: Training Loop with Growth
+# --------------------------------
+###############################################################################
 
     criterion = torch.nn.MSELoss()
     learning_rate = 1e-2

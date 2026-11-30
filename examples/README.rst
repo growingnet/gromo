@@ -13,10 +13,3 @@ Recommended starting points:
   paper's initialization style onto the current boolean-flag API.
 - ``debug_conv_linear_flatten_transition.py``: a diagnostic example for the
   convolution-to-linear transition.
-
-For reference, the paper-level configurations discussed in the codebase are:
-
-- TINY: ``compute_delta=True``, ``use_covariance=True``, ``alpha_zero=False``,
-  ``use_projection=True``
-- GradMax: ``compute_delta=False``, ``use_covariance=False``, ``alpha_zero=True``,
-  ``use_projection=False``
