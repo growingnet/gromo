@@ -1119,7 +1119,7 @@ if __name__ == "__main__":
         seq_pool=False,
     )
 
-    x = torch.rand((2, *input_shape))
+    x = torch.rand((2, *input_shape), device=model.device)
     y = model(x)
     print(model)
     print(f"Input shape: {x.shape}")
