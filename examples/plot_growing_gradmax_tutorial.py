@@ -237,10 +237,9 @@ def plot_history(history: dict[str, list[float] | list[int] | list[str]]) -> Non
     plt.show()
 
 
-def main() -> None:
-    """Train a small model and grow it with the GradMax configuration."""
-    device = global_device()
-    print(f"Using device: {device}")
+"""Train a small model and grow it with the GradMax configuration."""
+device = global_device()
+print(f"Using device: {device}")
 
 ###############################################################################
 # Step 3: Define the data loaders
@@ -255,30 +254,30 @@ def main() -> None:
 #   y[d] = \sum_{i=1}^{k} \sin(i x[i] + d)
 ###############################################################################
 
-    in_features = 10
-    out_features = 3
-    hidden_size = 2
-    number_hidden_layers = 2
-    growth_steps = 2
-    intermediate_epochs = 2
-    neurons_to_add = 2
+in_features = 10
+out_features = 3
+hidden_size = 2
+number_hidden_layers = 2
+growth_steps = 2
+intermediate_epochs = 2
+neurons_to_add = 2
 
-    train_loader = MultiSinDataloader(
-        nb_sample=4,
-        batch_size=256,
-        seed=0,
-        in_features=in_features,
-        out_features=out_features,
-        device=device,
-    )
-    test_loader = MultiSinDataloader(
-        nb_sample=4,
-        batch_size=256,
-        seed=1,
-        in_features=in_features,
-        out_features=out_features,
-        device=device,
-    )
+train_loader = MultiSinDataloader(
+    nb_sample=4,
+    batch_size=256,
+    seed=0,
+    in_features=in_features,
+    out_features=out_features,
+    device=device,
+)
+test_loader = MultiSinDataloader(
+    nb_sample=4,
+    batch_size=256,
+    seed=1,
+    in_features=in_features,
+    out_features=out_features,
+    device=device,
+)
 
 ###############################################################################
 # Step 4: Create the Initial Model
@@ -294,91 +293,88 @@ def main() -> None:
 # Starting with such a small network demonstrates how GroMo can grow the
 # architecture from minimal capacity.
 ###############################################################################
-    model = GrowingMLP(
-        in_features=in_features,
-        out_features=out_features,
-        hidden_size=hidden_size,
-        number_hidden_layers=number_hidden_layers,
-        activation=torch.nn.GELU(),
-        use_bias=True,
-        device=device,
-    )
+model = GrowingMLP(
+    in_features=in_features,
+    out_features=out_features,
+    hidden_size=hidden_size,
+    number_hidden_layers=number_hidden_layers,
+    activation=torch.nn.GELU(),
+    use_bias=True,
+    device=device,
+)
 
-    history: dict[str, list[float] | list[int] | list[str]] = {
-        "step": [],
-        "test_loss": [],
-        "num_params": [],
-        "step_type": [],
-    }
+history: dict[str, list[float] | list[int] | list[str]] = {
+    "step": [],
+    "test_loss": [],
+    "num_params": [],
+    "step_type": [],
+}
 
 ###############################################################################
 # Step 5: Training Loop with Growth
 # --------------------------------
 ###############################################################################
 
-    criterion = torch.nn.MSELoss()
-    learning_rate = 1e-2
-    optimizer = torch.optim.SGD(model.parameters(), lr=learning_rate)
-    initial_loss, _ = evaluate_model(model, test_loader, criterion, device=device)
-    print(f"[N/A] Step {0}, Initial Loss: {initial_loss:.4f}")
-    history["step"].append(0)
-    history["test_loss"].append(initial_loss)
-    history["num_params"].append(count_parameters(model))
-    history["step_type"].append("INIT")
+criterion = torch.nn.MSELoss()
+learning_rate = 1e-2
+optimizer = torch.optim.SGD(model.parameters(), lr=learning_rate)
+initial_loss, _ = evaluate_model(model, test_loader, criterion, device=device)
+print(f"[N/A] Step {0}, Initial Loss: {initial_loss:.4f}")
+history["step"].append(0)
+history["test_loss"].append(initial_loss)
+history["num_params"].append(count_parameters(model))
+history["step_type"].append("INIT")
 
-    last_loss = initial_loss
-    for growth_step in range(growth_steps):
-        print(f"\nGrowth cycle {growth_step + 1}/{growth_steps}")
+last_loss = initial_loss
+for growth_step in range(growth_steps):
+    print(f"\nGrowth cycle {growth_step + 1}/{growth_steps}")
 
-        for epoch in range(intermediate_epochs):
-            gradient_descent(
-                model,
-                train_loader,
-                optimizer,
-                scheduler=None,
-                loss_function=criterion,
-                device=device,
-            )
-            train_loss, _ = evaluate_model(model, train_loader, criterion, device=device)
-            test_loss, _ = evaluate_model(model, test_loader, criterion, device=device)
-            current_step = growth_step * (intermediate_epochs + 1) + epoch + 1
-            print(
-                f"[SGD] step {current_step}, train loss: {train_loss:.4f}, "
-                f"test loss: {test_loss:.4f} ({test_loss - last_loss:+.4f})"
-            )
-            last_loss = test_loss
-            history["step"].append(current_step)
-            history["test_loss"].append(test_loss)
-            history["num_params"].append(count_parameters(model))
-            history["step_type"].append("SGD")
-
-        layer_to_grow: int = growth_step % max(1, number_hidden_layers)
-        print(f"Growing layer {layer_to_grow} with GradMax flags")
-        scale = grow_with_gradmax(
+    for epoch in range(intermediate_epochs):
+        gradient_descent(
             model,
+            train_loader,
+            optimizer,
+            scheduler=None,
+            loss_function=criterion,
             device=device,
-            train_loader=train_loader,
-            layer_to_grow=layer_to_grow,
-            neurons_to_add=neurons_to_add,
         )
+        train_loss, _ = evaluate_model(model, train_loader, criterion, device=device)
         test_loss, _ = evaluate_model(model, test_loader, criterion, device=device)
-        current_step = (growth_step + 1) * (intermediate_epochs + 1)
+        current_step = growth_step * (intermediate_epochs + 1) + epoch + 1
         print(
-            f"[GRO] step {current_step}, scale: {scale:.1f}, test loss: {test_loss:.4f}"
+            f"[SGD] step {current_step}, train loss: {train_loss:.4f}, "
+            f"test loss: {test_loss:.4f} ({test_loss - last_loss:+.4f})"
         )
         last_loss = test_loss
         history["step"].append(current_step)
         history["test_loss"].append(test_loss)
         history["num_params"].append(count_parameters(model))
-        history["step_type"].append("GRO")
+        history["step_type"].append("SGD")
 
-    print("\nFinal model:")
-    print(model)
-    print(f"Final test loss: {last_loss:.4f}")
-    print(f"Improvement: {history['test_loss'][0] - last_loss:.4f}")
+    layer_to_grow: int = growth_step % max(1, number_hidden_layers)
+    print(f"Growing layer {layer_to_grow} with GradMax flags")
+    scale = grow_with_gradmax(
+        model,
+        device=device,
+        train_loader=train_loader,
+        layer_to_grow=layer_to_grow,
+        neurons_to_add=neurons_to_add,
+    )
+    test_loss, _ = evaluate_model(model, test_loader, criterion, device=device)
+    current_step = (growth_step + 1) * (intermediate_epochs + 1)
+    print(
+        f"[GRO] step {current_step}, scale: {scale:.1f}, test loss: {test_loss:.4f}"
+    )
+    last_loss = test_loss
+    history["step"].append(current_step)
+    history["test_loss"].append(test_loss)
+    history["num_params"].append(count_parameters(model))
+    history["step_type"].append("GRO")
 
-    plot_history(history)
+print("\nFinal model:")
+print(model)
+print(f"Final test loss: {last_loss:.4f}")
+print(f"Improvement: {history['test_loss'][0] - last_loss:.4f}")
 
+plot_history(history)
 
-if __name__ == "__main__":
-    main()
