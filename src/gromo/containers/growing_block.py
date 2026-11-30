@@ -15,6 +15,7 @@ from gromo.modules.conv2d_growing_module import (
 )
 from gromo.modules.growing_module import ExtensionInit, GrowingModule
 from gromo.modules.linear_growing_module import LinearGrowingModule
+from gromo.utils.shrinkage import ShrinkageOption
 from gromo.utils.tools import KnownThresholdRuleName, ThresholdRule
 
 
@@ -470,10 +471,11 @@ class GrowingBlock(GrowingContainer):
         use_projection: bool = True,
         ignore_singular_values: bool = False,
         use_fisher: bool = False,
-        fisher_shrinkage: float = 0.0,
+        fisher_shrinkage: ShrinkageOption = 0.0,
         collect_spectra: bool = False,
         collect_delta_spectrum: bool = False,
         worst_case_numerical_floor: bool = True,
+        covariance_shrinkage: ShrinkageOption = 0.0,
     ) -> None:
         """
         Compute the optimal update for second layer and additional neurons.
@@ -518,11 +520,12 @@ class GrowingBlock(GrowingContainer):
         use_fisher: bool
             If True, use the empirical Fisher / gradient covariance as
             preconditioner on the output side. Default is False.
-        fisher_shrinkage: float
-            Shrinkage intensity alpha in [0, 1]. If > 0, shrink the gradient
-            covariance E to (1 - alpha) * E + alpha * tr(E)/d * I and whiten it
-            at the numerical floor without its worst-case term. Default is 0.0
-            (no shrinkage).
+        fisher_shrinkage: ShrinkageOption
+            Shrinkage of the gradient covariance E, towards the multiple of the
+            identity of same trace: 0.0 for none (the default); an intensity alpha
+            in (0, 1] for (1 - alpha) * E + alpha * tr(E)/d * I; ``"ledoit_wolf"``
+            for the Ledoit-Wolf estimate of the intensity, which needs a K-FAC
+            variant (see `GrowingModule.compute_optimal_updates`).
         collect_spectra: bool
             If True, record the growth spectra in the second layer's
             ``growth_spectra``. Default is False.
@@ -533,6 +536,9 @@ class GrowingBlock(GrowingContainer):
             Whether the numerical floor includes its worst-case term, the default
             tolerance of `torch.linalg.pinv` (see `numerical_floor_terms`).
             Default is True.
+        covariance_shrinkage: ShrinkageOption
+            Shrinkage of the input covariance S, with the same values as
+            ``fisher_shrinkage``. Default is 0.0 (no shrinkage).
 
         Note
         ----
@@ -557,7 +563,7 @@ class GrowingBlock(GrowingContainer):
             self.second_layer.optimal_delta_layer = None
             self.second_layer.delta_raw = None
             self.second_layer.growth_spectra = (
-                dict.fromkeys(("delta", "matrix_s", "matrix_e", "extension"))
+                dict.fromkeys(("delta", "matrix_s", "matrix_e", "extension", "shrinkage"))
                 if collect_spectra
                 else None
             )
@@ -586,6 +592,7 @@ class GrowingBlock(GrowingContainer):
                 fisher_shrinkage=fisher_shrinkage,
                 collect_spectra=collect_spectra,
                 worst_case_numerical_floor=worst_case_numerical_floor,
+                covariance_shrinkage=covariance_shrinkage,
             )
         else:
             # When hidden_neurons > 0, delegate to second layer's
@@ -608,6 +615,7 @@ class GrowingBlock(GrowingContainer):
                 collect_spectra=collect_spectra,
                 collect_delta_spectrum=collect_delta_spectrum,
                 worst_case_numerical_floor=worst_case_numerical_floor,
+                covariance_shrinkage=covariance_shrinkage,
             )
 
     def apply_change(

@@ -722,6 +722,17 @@ class TestGrowingDAG(TorchTestCase):
         with self.assertRaises(NotImplementedError):
             self.dag.compute_optimal_updates(use_fisher=True)
 
+    def test_compute_optimal_delta_covariance_shrinkage_not_implemented(self) -> None:
+        """A non-zero covariance_shrinkage is not supported for GrowingDAG, whose
+        delta goes through MergeGrowingModule.compute_optimal_delta, which does not
+        shrink S: it raises NotImplementedError."""
+        for shrinkage in (0.5, "ledoit_wolf"):
+            with self.subTest(shrinkage=shrinkage):
+                with self.assertRaises(NotImplementedError):
+                    self.dag.compute_optimal_delta(covariance_shrinkage=shrinkage)
+                with self.assertRaises(NotImplementedError):
+                    self.dag.compute_optimal_updates(covariance_shrinkage=shrinkage)
+
     def test_calculate_bottleneck(self) -> None:
         expansions = [
             Expansion(

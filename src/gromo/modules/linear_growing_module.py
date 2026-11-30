@@ -5,6 +5,7 @@ import numpy as np
 import torch
 
 from gromo.modules.growing_module import GrowingModule, MergeGrowingModule
+from gromo.utils.shrinkage import ShrinkageOption
 from gromo.utils.tensor_statistic import TensorStatistic
 from gromo.utils.tools import KnownThresholdRuleName, ThresholdRule
 from gromo.utils.utils import flatten_positions
@@ -988,11 +989,7 @@ class LinearGrowingModule(GrowingModule):
             weight=torch.cat((self.weight, weight), dim=1), bias=self.bias
         )
 
-        self._tensor_s = TensorStatistic(
-            (self.in_features + self.use_bias, self.in_features + self.use_bias),
-            update_function=self.compute_s_update,
-            name=self.tensor_s.name,
-        )
+        self._tensor_s = self._new_tensor_s()
         self.tensor_m = TensorStatistic(
             (self.in_features + self.use_bias, self.out_features),
             update_function=self.compute_m_update,
@@ -1056,9 +1053,10 @@ class LinearGrowingModule(GrowingModule):
         use_projection: bool = True,
         ignore_singular_values: bool = False,
         use_fisher: bool = False,
-        fisher_shrinkage: float = 0.0,
+        fisher_shrinkage: ShrinkageOption = 0.0,
         collect_spectra: bool = False,
         worst_case_numerical_floor: bool = True,
+        covariance_shrinkage: ShrinkageOption = 0.0,
     ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor, torch.Tensor]:
         """
         Compute the optimal added parameters to extend the input layer.
@@ -1096,17 +1094,20 @@ class LinearGrowingModule(GrowingModule):
         use_fisher: bool
             if True, use the covariance of the loss gradient as an additional
             preconditioner when computing the neuron extension
-        fisher_shrinkage: float
-            shrinkage intensity alpha in [0, 1]. If > 0, replace E by the
-            Ledoit-Wolf-style convex combination
-            (1 - alpha) * E + alpha * tr(E)/d * I and whiten it at
-            the numerical floor without its worst-case term. Only has an effect
-            when ``use_fisher`` is True.
+        fisher_shrinkage: ShrinkageOption
+            shrinkage of E: 0.0 for none, an intensity in (0, 1], or
+            ``"ledoit_wolf"`` (see `GrowingModule._auxiliary_compute_alpha_omega`).
+            A shrunk E is whitened at the numerical floor without its worst-case
+            term. Only has an effect when ``use_fisher`` is True.
         collect_spectra: bool
             if True, record the growth spectra in ``self.growth_spectra``
         worst_case_numerical_floor: bool
             whether the numerical floor includes its worst-case term, the default
             tolerance of `torch.linalg.pinv` (see `numerical_floor_terms`)
+        covariance_shrinkage: ShrinkageOption
+            shrinkage of S, with the same values and the same whitening as
+            ``fisher_shrinkage``. Only has an effect when ``use_covariance`` is
+            True.
 
         Returns
         -------
@@ -1138,6 +1139,7 @@ class LinearGrowingModule(GrowingModule):
             fisher_shrinkage=fisher_shrinkage,
             collect_spectra=collect_spectra,
             worst_case_numerical_floor=worst_case_numerical_floor,
+            covariance_shrinkage=covariance_shrinkage,
         )
         k = self.eigenvalues_extension.shape[0]
         assert alpha.shape[0] == omega.shape[1], (
