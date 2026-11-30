@@ -25,6 +25,7 @@ proposal is function-preserving at insertion time. In this example the line
 search is therefore mostly a sanity check; the new capacity becomes useful
 after subsequent training.
 """
+
 import matplotlib.pyplot as plt
 import torch
 from helpers.synthetic_data import MultiSinDataloader
@@ -89,12 +90,11 @@ def grow_with_gradmax(
     )
     model.dummy_select_update()
 
-
     # Normalize the optimal updates using GradMax normalization
     model._growing_layers[0].normalize_optimal_updates(
-            normalization_type="gradmax_normalization",
-            gradmax_scale=1.0,
-        )
+        normalization_type="gradmax_normalization",
+        gradmax_scale=1.0,
+    )
 
     best_loss = float("inf")
     best_scale = 0.0
@@ -362,9 +362,7 @@ for growth_step in range(growth_steps):
     )
     test_loss, _ = evaluate_model(model, test_loader, criterion, device=device)
     current_step = (growth_step + 1) * (intermediate_epochs + 1)
-    print(
-        f"[GRO] step {current_step}, scale: {scale:.1f}, test loss: {test_loss:.4f}"
-    )
+    print(f"[GRO] step {current_step}, scale: {scale:.1f}, test loss: {test_loss:.4f}")
     last_loss = test_loss
     history["step"].append(current_step)
     history["test_loss"].append(test_loss)
@@ -377,4 +375,3 @@ print(f"Final test loss: {last_loss:.4f}")
 print(f"Improvement: {history['test_loss'][0] - last_loss:.4f}")
 
 plot_history(history)
-
