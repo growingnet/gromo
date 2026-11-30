@@ -237,7 +237,6 @@ def plot_history(history: dict[str, list[float] | list[int] | list[str]]) -> Non
     plt.show()
 
 
-"""Train a small model and grow it with the GradMax configuration."""
 device = global_device()
 print(f"Using device: {device}")
 
