@@ -28,7 +28,7 @@ Enhancements
 Bugs
 ~~~~
 
-- Fix the size of ``tensor_s`` and ``tensor_m`` rebuilt by ``Conv2dGrowingModule.layer_in_extension`` when the layer has a bias: they had ``(in_channels + 1) * kh * kw`` rows instead of ``in_channels * kh * kw + 1``, so the next update of S failed after a growth step that extended the input of a convolution with a bias (e.g. at the second growth step of a VGG). The new statistics are also created on the module's device (:gh:`323` by Sébastien Velut).
+- Fix the statistics of a convolution after a growth step, which made the layer-by-layer growth of a VGG with biases and no normalization fail at its second step: ``Conv2dGrowingModule.layer_in_extension`` sized ``tensor_s`` and ``tensor_m`` with ``(in_channels + 1) * kh * kw`` rows instead of ``in_channels * kh * kw + 1`` when the layer has a bias; ``Conv2dGrowingModule.layer_out_extension`` sized ``tensor_m`` with ``in_channels + use_bias`` rows, without the ``kh * kw`` factor; and ``RestrictedConv2dGrowingModule`` did not rebuild its cached bordering weight after an input extension of the previous module. The new statistics are also created on the module's device (:gh:`323` by Sébastien Velut and `Sylvain Chevallier`_).
 
 API changes
 ~~~~~~~~~~~
