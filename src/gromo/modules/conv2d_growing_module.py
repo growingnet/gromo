@@ -1342,8 +1342,9 @@ class Conv2dGrowingModule(GrowingModule):
             )
 
         self.tensor_m = TensorStatistic(
-            (self.in_channels + self.use_bias, self.out_channels),
+            (self.in_features + self.use_bias, self.out_features),
             update_function=self.compute_m_update,
+            device=self.device,
             name=self.tensor_m.name,
         )
 
