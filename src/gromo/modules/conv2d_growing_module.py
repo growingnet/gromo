@@ -1289,26 +1289,12 @@ class Conv2dGrowingModule(GrowingModule):
             weight=torch.cat((self.weight, weight), dim=1), bias=self.bias
         )
 
-        self._tensor_s = TensorStatistic(
-            (
-                (self.in_channels + self.use_bias)
-                * self.layer.kernel_size[0]
-                * self.layer.kernel_size[1],
-                (self.in_channels + self.use_bias)
-                * self.layer.kernel_size[0]
-                * self.layer.kernel_size[1],
-            ),
-            update_function=self.compute_s_update,
-            name=self.tensor_s.name,
-        )
+        # in_features = in_channels * kh * kw: the bias adds a single row to S and M
+        self._tensor_s = self._new_tensor_s()
         self.tensor_m = TensorStatistic(
-            (
-                (self.in_channels + self.use_bias)
-                * self.layer.kernel_size[0]
-                * self.layer.kernel_size[1],
-                self.out_channels,
-            ),
+            (self.in_features + self.use_bias, self.out_features),
             update_function=self.compute_m_update,
+            device=self.device,
             name=self.tensor_m.name,
         )
 
@@ -1356,8 +1342,9 @@ class Conv2dGrowingModule(GrowingModule):
             )
 
         self.tensor_m = TensorStatistic(
-            (self.in_channels + self.use_bias, self.out_channels),
+            (self.in_features + self.use_bias, self.out_features),
             update_function=self.compute_m_update,
+            device=self.device,
             name=self.tensor_m.name,
         )
 
@@ -1672,19 +1659,20 @@ class RestrictedConv2dGrowingModule(Conv2dGrowingModule):
                 f"Cannot compute the bordered unfolded input without a previous "
                 f"module for {self.name}."
             )
-        if self.bordering_weight is None:
-            if isinstance(self.previous_module, Conv2dGrowingModule):
+        if isinstance(self.previous_module, Conv2dGrowingModule):
+            channels = self.previous_module.in_features + self.previous_module.use_bias
+            # rebuild the cache if the previous module has grown its input since
+            if (
+                self.bordering_weight is None
+                or self.bordering_weight.shape[0] != channels
+            ):
                 self.bordering_weight = create_bordering_effect_weight(
-                    self.previous_module.in_channels
-                    * self.previous_module.kernel_size[0]
-                    * self.previous_module.kernel_size[1]
-                    + self.previous_module.use_bias,
-                    convolution=self.layer,
+                    channels, convolution=self.layer
                 )
-            elif isinstance(self.previous_module, Conv2dMergeGrowingModule):
-                raise NotImplementedError
-            else:
-                raise NotImplementedError
+        elif isinstance(self.previous_module, Conv2dMergeGrowingModule):
+            raise NotImplementedError
+        else:
+            raise NotImplementedError
         input_size = self.update_input_size(compute_from_previous=True)
         assert input_size is not None, (
             f"The input size should be known to compute the bordered unfolded "

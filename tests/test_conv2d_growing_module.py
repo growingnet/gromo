@@ -946,6 +946,52 @@ class TestConv2dGrowingModule(TestConv2dGrowingModuleBase):
             message=f"Error: ({torch.abs(y - y_th).max().item():.2e})",
         )
 
+    @unittest_parametrize(({"bias": True}, {"bias": False}))
+    def test_layer_in_extension_statistics_shape(self, bias):
+        """After an input extension, S and M match the grown layer and accept updates.
+
+        Regression test: with a bias, S used to be sized
+        ``(in_channels + 1) * kh * kw`` instead of ``in_channels * kh * kw + 1``,
+        so the first update of S after a growth step failed.
+        """
+        local_demo = deepcopy(self.bias_demos[bias])
+        kh, kw = local_demo.kernel_size
+        in_extension = torch.nn.Conv2d(3, 7, (kh, kw), bias=False, device=global_device())
+        local_demo.layer_in_extension(in_extension.weight)
+
+        s_size = 5 * kh * kw + bias
+        self.assertEqual(local_demo.tensor_s._shape, (s_size, s_size))
+        self.assertEqual(local_demo.tensor_m._shape, (s_size, 7))
+
+        local_demo.store_input = True
+        local_demo.tensor_s.init()
+        local_demo(torch.randn(4, 5, 10, 10, device=global_device()))
+        local_demo.tensor_s.updated = False
+        local_demo.tensor_s.update()
+        self.assertEqual(local_demo.tensor_s().shape, (s_size, s_size))
+
+    @unittest_parametrize(({"bias": True}, {"bias": False}))
+    def test_layer_out_extension_statistics_shape(self, bias):
+        """After an output extension, M matches the grown layer and accepts updates.
+
+        Regression test: M used to be sized ``(in_channels + use_bias, out_channels)``
+        instead of ``(in_channels * kh * kw + use_bias, out_channels)``.
+        """
+        local_demo = deepcopy(self.bias_demos[bias])
+        kh, kw = local_demo.kernel_size
+        out_extension = torch.nn.Conv2d(2, 3, (kh, kw), bias=bias, device=global_device())
+        local_demo.layer_out_extension(out_extension.weight, out_extension.bias)
+
+        m_shape = (2 * kh * kw + bias, 10)
+        self.assertEqual(local_demo.tensor_m._shape, m_shape)
+
+        local_demo.store_input = True
+        local_demo.store_pre_activity = True
+        local_demo.tensor_m.init()
+        torch.norm(local_demo(self.input_x)).backward()
+        local_demo.tensor_m.update()
+        self.assertEqual(local_demo.tensor_m().shape, m_shape)
+
     def test_layer_out_extension_without_bias(self):
         out_extension = torch.nn.Conv2d(2, 5, (3, 5), bias=False, device=global_device())
         local_demo = deepcopy(self.demo)
@@ -2356,6 +2402,30 @@ class TestRestrictedConv2dGrowingModule(TestConv2dGrowingModule):
                 * prev_module.kernel_size[1],
                 output.shape[2] * output.shape[3],
             ),
+        )
+
+    @unittest_parametrize(({"bias": True}, {"bias": False}))
+    def test_bordered_unfolded_extended_prev_input_after_prev_in_extension(self, bias):
+        """The cached bordering weight follows the growth of the previous input.
+
+        Regression test: the bordering weight was built once for the previous
+        module's input size and never rebuilt, so it failed after the previous
+        module had an input extension (e.g. in a VGG grown layer by layer).
+        """
+        demo_in, demo_out = self.create_demo_layers(bias)
+        demo_in.store_input = True
+        demo_out(demo_in(self.input_x))
+        _ = demo_out.bordered_unfolded_extended_prev_input
+
+        extension = torch.nn.Conv2d(3, 5, (3, 3), bias=False, device=global_device())
+        demo_in.layer_in_extension(extension.weight)
+        x = torch.randn(5, 5, 10, 10, device=global_device())
+        output = demo_out(demo_in(x))
+        bordered_tensor = demo_out.bordered_unfolded_extended_prev_input
+
+        self.assertShapeEqual(
+            bordered_tensor,
+            (x.shape[0], 5 * 3 * 3 + bias, output.shape[2] * output.shape[3]),
         )
 
 
