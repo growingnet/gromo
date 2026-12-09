@@ -1289,20 +1289,10 @@ class Conv2dGrowingModule(GrowingModule):
             weight=torch.cat((self.weight, weight), dim=1), bias=self.bias
         )
 
-        # The bias adds a single row/column to S and M (one constant channel of
-        # ones in the unfolded input), not kernel_size[0] * kernel_size[1] of them.
-        s_size = (
-            self.in_channels * self.layer.kernel_size[0] * self.layer.kernel_size[1]
-            + self.use_bias
-        )
-        self._tensor_s = TensorStatistic(
-            (s_size, s_size),
-            update_function=self.compute_s_update,
-            device=self.device,
-            name=self.tensor_s.name,
-        )
+        # in_features = in_channels * kh * kw: the bias adds a single row to S and M
+        self._tensor_s = self._new_tensor_s()
         self.tensor_m = TensorStatistic(
-            (s_size, self.out_channels),
+            (self.in_features + self.use_bias, self.out_features),
             update_function=self.compute_m_update,
             device=self.device,
             name=self.tensor_m.name,
