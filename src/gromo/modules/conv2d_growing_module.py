@@ -1659,19 +1659,20 @@ class RestrictedConv2dGrowingModule(Conv2dGrowingModule):
                 f"Cannot compute the bordered unfolded input without a previous "
                 f"module for {self.name}."
             )
-        if self.bordering_weight is None:
-            if isinstance(self.previous_module, Conv2dGrowingModule):
+        if isinstance(self.previous_module, Conv2dGrowingModule):
+            channels = self.previous_module.in_features + self.previous_module.use_bias
+            # rebuild the cache if the previous module has grown its input since
+            if (
+                self.bordering_weight is None
+                or self.bordering_weight.shape[0] != channels
+            ):
                 self.bordering_weight = create_bordering_effect_weight(
-                    self.previous_module.in_channels
-                    * self.previous_module.kernel_size[0]
-                    * self.previous_module.kernel_size[1]
-                    + self.previous_module.use_bias,
-                    convolution=self.layer,
+                    channels, convolution=self.layer
                 )
-            elif isinstance(self.previous_module, Conv2dMergeGrowingModule):
-                raise NotImplementedError
-            else:
-                raise NotImplementedError
+        elif isinstance(self.previous_module, Conv2dMergeGrowingModule):
+            raise NotImplementedError
+        else:
+            raise NotImplementedError
         input_size = self.update_input_size(compute_from_previous=True)
         assert input_size is not None, (
             f"The input size should be known to compute the bordered unfolded "

@@ -2404,6 +2404,30 @@ class TestRestrictedConv2dGrowingModule(TestConv2dGrowingModule):
             ),
         )
 
+    @unittest_parametrize(({"bias": True}, {"bias": False}))
+    def test_bordered_unfolded_extended_prev_input_after_prev_in_extension(self, bias):
+        """The cached bordering weight follows the growth of the previous input.
+
+        Regression test: the bordering weight was built once for the previous
+        module's input size and never rebuilt, so it failed after the previous
+        module had an input extension (e.g. in a VGG grown layer by layer).
+        """
+        demo_in, demo_out = self.create_demo_layers(bias)
+        demo_in.store_input = True
+        demo_out(demo_in(self.input_x))
+        _ = demo_out.bordered_unfolded_extended_prev_input
+
+        extension = torch.nn.Conv2d(3, 5, (3, 3), bias=False, device=global_device())
+        demo_in.layer_in_extension(extension.weight)
+        x = torch.randn(5, 5, 10, 10, device=global_device())
+        output = demo_out(demo_in(x))
+        bordered_tensor = demo_out.bordered_unfolded_extended_prev_input
+
+        self.assertShapeEqual(
+            bordered_tensor,
+            (x.shape[0], 5 * 3 * 3 + bias, output.shape[2] * output.shape[3]),
+        )
+
 
 class TestCreateLayerExtensionsConv2d(TestConv2dGrowingModuleBase):
     """Test create_layer_extensions method for Conv2dGrowingModule."""
