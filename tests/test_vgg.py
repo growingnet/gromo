@@ -10,7 +10,11 @@ from gromo.containers.vgg import (
     _reduce_growing_conv_widths,
     init_full_vgg_structure,
 )
-from gromo.modules.conv2d_growing_module import Conv2dGrowingModule
+from gromo.modules.conv2d_growing_module import (
+    Conv2dGrowingModule,
+    FullConv2dGrowingModule,
+    RestrictedConv2dGrowingModule,
+)
 from gromo.modules.growing_normalisation import (
     GrowingBatchNorm2d,
     GrowingGroupNorm,
@@ -976,6 +980,51 @@ class TestVGG(TorchTestCase):
                 for growable_layer in model._growable_layers
             )
         )
+
+    def test_layer_by_layer_growth_with_conv_bias(self):
+        """Grow every conv layer of a VGG with biases and no normalization, twice.
+
+        Regression test (#323): the statistics S, M and the bordering weight of
+        the convolutions were not resized correctly after a growth step, so the
+        second growth of a layer whose neighbours had grown failed.
+        """
+        for conv_type in (RestrictedConv2dGrowingModule, FullConv2dGrowingModule):
+            with self.subTest(conv_type=conv_type.__name__):
+                torch.manual_seed(0)
+                model = init_full_vgg_structure(
+                    input_shape=(3, 16, 16),
+                    out_features=10,
+                    nb_stages=2,
+                    number_of_conv_per_stage=(2, 3),
+                    hidden_channels=(16, 32),
+                    number_of_fc_layers=1,
+                    reduction_factor=0.25,
+                    normalization=None,
+                    device=global_device(),
+                    growing_conv_type=conv_type,
+                )
+                x = torch.randn(8, 3, 16, 16, device=global_device())
+                y = torch.randint(0, 10, (8,), device=global_device())
+                loss_fn = nn.CrossEntropyLoss(reduction="sum")
+                layers = model._growable_layers
+                self.assertGreaterEqual(len(layers), 2)
+                initial_in_channels = [layer.in_channels for layer in layers]
+
+                for _ in range(2):
+                    for index in range(len(layers)):
+                        model.set_growing_layers(index=index)
+                        model.init_computation()
+                        model.zero_grad()
+                        loss_fn(model(x), y).backward()
+                        model.update_computation()
+                        model.compute_optimal_updates(maximum_added_neurons=1)
+                        model.reset_computation()
+                        model.select_update(layer_index=0)
+                        model.set_scaling_factor(0.1)
+                        model.apply_change()
+
+                for layer, initial in zip(layers, initial_in_channels, strict=True):
+                    self.assertGreater(layer.in_channels, initial)
 
     def test_initialize_weights_handles_conv_without_bias(self):
         """Test the conv initialization branch when a convolution has no bias."""
