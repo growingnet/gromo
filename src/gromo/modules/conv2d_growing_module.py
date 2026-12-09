@@ -10,6 +10,8 @@ from gromo.modules.linear_growing_module import (
     LinearGrowingModule,
     LinearMergeGrowingModule,
 )
+from gromo.utils.kfac import KFACVariant
+from gromo.utils.shrinkage import ShrinkageOption
 from gromo.utils.tensor_statistic import TensorStatistic
 from gromo.utils.tools import (
     KnownThresholdRuleName,
@@ -485,8 +487,16 @@ class Conv2dMergeGrowingModule(MergeGrowingModule):
             current_index += module.in_features + module.use_bias
         return full_activity
 
-    def compute_previous_s_update(self) -> tuple[torch.Tensor, int]:
+    def compute_previous_s_update(
+        self, position_mask: torch.Tensor | None = None
+    ) -> tuple[torch.Tensor, int]:
         """Compute the update of the tensor S for the input of all previous modules.
+
+        Parameters
+        ----------
+        position_mask: torch.Tensor | None
+            mask of the valid positions; not supported by convolutional modules,
+            must be None
 
         Returns
         -------
@@ -494,7 +504,17 @@ class Conv2dMergeGrowingModule(MergeGrowingModule):
             update of the tensor S
         int
             number of samples used to compute the update
+
+        Raises
+        ------
+        NotImplementedError
+            if a position mask is given
         """
+        if position_mask is not None:
+            raise NotImplementedError(
+                f"The position mask is not supported by {type(self).__name__}. "
+                f"(error in {self.name})"
+            )
         full_activity = self.construct_full_activity()
         return (
             torch.einsum(
@@ -505,11 +525,19 @@ class Conv2dMergeGrowingModule(MergeGrowingModule):
             full_activity.shape[0],
         )
 
-    def compute_previous_m_update(self) -> tuple[torch.Tensor, int]:
+    def compute_previous_m_update(
+        self, position_mask: torch.Tensor | None = None
+    ) -> tuple[torch.Tensor, int]:
         """
         Compute the update of the tensor M for the input of all previous modules.
         B: full activity tensor
         M = dLoss/dA^T B
+
+        Parameters
+        ----------
+        position_mask: torch.Tensor | None
+            mask of the valid positions; not supported by convolutional modules,
+            must be None
 
         Returns
         -------
@@ -517,7 +545,17 @@ class Conv2dMergeGrowingModule(MergeGrowingModule):
             update of the tensor M
         int
             number of samples used to compute the update
+
+        Raises
+        ------
+        NotImplementedError
+            if a position mask is given
         """
+        if position_mask is not None:
+            raise NotImplementedError(
+                f"The position mask is not supported by {type(self).__name__}. "
+                f"(error in {self.name})"
+            )
         full_activity = (
             self.construct_full_activity()
         )  # (n, total_in_parameters, W_out*H_out)
@@ -527,7 +565,9 @@ class Conv2dMergeGrowingModule(MergeGrowingModule):
             self.input.shape[0],
         )
 
-    def compute_s_update(self) -> tuple[torch.Tensor, int]:
+    def compute_s_update(
+        self, position_mask: torch.Tensor | None = None
+    ) -> tuple[torch.Tensor, int]:
         """
         Compute the update of tensor S based on the unfolded activity tensor.
 
@@ -549,6 +589,12 @@ class Conv2dMergeGrowingModule(MergeGrowingModule):
             shape (batch_size, D), and S is computed via:
                 S = ∑_{i} A[i]^T A[i] = einsum("ij, ik -> jk", A, A)
 
+        Parameters
+        ----------
+        position_mask: torch.Tensor | None
+            mask of the valid positions; not supported by convolutional modules,
+            must be None
+
         Returns
         -------
         torch.Tensor
@@ -561,7 +607,14 @@ class Conv2dMergeGrowingModule(MergeGrowingModule):
         ------
         AssertionError
             if the activity is not stored
+        NotImplementedError
+            if a position mask is given
         """
+        if position_mask is not None:
+            raise NotImplementedError(
+                f"The position mask is not supported by {type(self).__name__}. "
+                f"(error in {self.name})"
+            )
         if not self.store_activity or self.activity is None:
             raise AssertionError(
                 f"The activity must be stored to compute the update of S. "
@@ -732,6 +785,26 @@ class Conv2dGrowingModule(GrowingModule):
         self.use_bias = use_bias
 
         self.layer.forward = types.MethodType(self.__make_safe_forward(), self.layer)
+
+    def set_kfac_variant(self, variant: KFACVariant | None) -> None:
+        """K-FAC variants are not supported by convolutional modules.
+
+        Parameters
+        ----------
+        variant: KFACVariant | None
+            must be None (see `GrowingModule.set_kfac_variant`)
+
+        Raises
+        ------
+        NotImplementedError
+            if a variant is given
+        """
+        if variant is not None:
+            raise NotImplementedError(
+                f"K-FAC variants are not supported by {type(self).__name__}. "
+                f"(error in {self.name})"
+            )
+        super().set_kfac_variant(variant)
 
     # Information functions
     # TODO: implement activation_gradient ?
@@ -998,11 +1071,19 @@ class Conv2dGrowingModule(GrowingModule):
         return _forward
 
     # Statistics computation
-    def compute_s_update(self) -> tuple[torch.Tensor, int]:
+    def compute_s_update(
+        self, position_mask: torch.Tensor | None = None
+    ) -> tuple[torch.Tensor, int]:
         r"""
         Compute the update of the tensor S.
         With the input tensor B, the update is
         S := (B^c_F)^T B^c_F \in (C d[+1]d[+1], C d[+1]d[+1]).
+
+        Parameters
+        ----------
+        position_mask: torch.Tensor | None
+            mask of the valid positions; not supported by convolutional modules,
+            must be None
 
         Returns
         -------
@@ -1010,7 +1091,17 @@ class Conv2dGrowingModule(GrowingModule):
             update of the tensor S
         int
             number of samples used to compute the update
+
+        Raises
+        ------
+        NotImplementedError
+            if a position mask is given
         """
+        if position_mask is not None:
+            raise NotImplementedError(
+                f"The position mask is not supported by {type(self).__name__}. "
+                f"(error in {self.name})"
+            )
         assert self.store_input, (
             f"The input must be stored to compute the update of S. (error in {self.name})"
         )
@@ -1028,7 +1119,9 @@ class Conv2dGrowingModule(GrowingModule):
         )
 
     def compute_m_update(
-        self, desired_activation: torch.Tensor | None = None
+        self,
+        desired_activation: torch.Tensor | None = None,
+        position_mask: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, int]:
         """
         Compute the update of the tensor M.
@@ -1040,6 +1133,9 @@ class Conv2dGrowingModule(GrowingModule):
         ----------
         desired_activation: torch.Tensor | None
             desired variation direction of the output  of the layer
+        position_mask: torch.Tensor | None
+            mask of the valid positions; not supported by convolutional modules,
+            must be None
 
         Returns
         -------
@@ -1047,7 +1143,17 @@ class Conv2dGrowingModule(GrowingModule):
             update of the tensor M
         int
             number of samples used to compute the update
+
+        Raises
+        ------
+        NotImplementedError
+            if a position mask is given
         """
+        if position_mask is not None:
+            raise NotImplementedError(
+                f"The position mask is not supported by {type(self).__name__}. "
+                f"(error in {self.name})"
+            )
         if desired_activation is None:
             desired_activation = self.pre_activity.grad
             assert isinstance(desired_activation, torch.Tensor), (
@@ -1064,11 +1170,17 @@ class Conv2dGrowingModule(GrowingModule):
         )
 
     def compute_covariance_loss_gradient_update(
-        self,
+        self, position_mask: torch.Tensor | None = None
     ) -> tuple[torch.Tensor, int]:
         """
         Compute the update of the empirical Fisher / gradient covariance
         E_s := sum_{i,h,w} dA_{i,a,h,w} dA_{i,b,h,w} on the output-channel axis.
+
+        Parameters
+        ----------
+        position_mask: torch.Tensor | None
+            mask of the valid positions; not supported by convolutional modules,
+            must be None
 
         Returns
         -------
@@ -1076,7 +1188,17 @@ class Conv2dGrowingModule(GrowingModule):
             update of the gradient covariance, shape (out_channels, out_channels)
         int
             number of samples used to compute the update
+
+        Raises
+        ------
+        NotImplementedError
+            if a position mask is given
         """
+        if position_mask is not None:
+            raise NotImplementedError(
+                f"The position mask is not supported by {type(self).__name__}. "
+                f"(error in {self.name})"
+            )
         assert self.store_pre_activity, (
             f"The pre-activity must be stored to compute the update of the "
             f"gradient covariance. (error in {self.name})"
@@ -1322,7 +1444,11 @@ class Conv2dGrowingModule(GrowingModule):
         self._input_size = new_size
         return self._input_size
 
-    def update_computation(self, update_covariance_loss_gradient: bool = True) -> None:
+    def update_computation(
+        self,
+        update_covariance_loss_gradient: bool = True,
+        position_mask: torch.Tensor | None = None,
+    ) -> None:
         """
         Update the computation of the layer.
 
@@ -1331,7 +1457,20 @@ class Conv2dGrowingModule(GrowingModule):
         update_covariance_loss_gradient: bool
             if False, skip the gradient-covariance statistic (see
             GrowingModule.update_computation).
+        position_mask: torch.Tensor | None
+            mask of the valid positions; not supported by convolutional modules,
+            must be None
+
+        Raises
+        ------
+        NotImplementedError
+            if a position mask is given
         """
+        if position_mask is not None:
+            raise NotImplementedError(
+                f"The position mask is not supported by {type(self).__name__}. "
+                f"(error in {self.name})"
+            )
         self.update_input_size()
         super(Conv2dGrowingModule, self).update_computation(
             update_covariance_loss_gradient=update_covariance_loss_gradient
@@ -1559,7 +1698,9 @@ class RestrictedConv2dGrowingModule(Conv2dGrowingModule):
         )
 
     def compute_m_prev_update(
-        self, desired_activation: torch.Tensor | None = None
+        self,
+        desired_activation: torch.Tensor | None = None,
+        position_mask: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, int]:
         """
         Compute the update of the tensor M_{-2} := B[-2] <x> dA.
@@ -1570,6 +1711,9 @@ class RestrictedConv2dGrowingModule(Conv2dGrowingModule):
         ----------
         desired_activation: torch.Tensor | None
             desired variation direction of the output  of the layer
+        position_mask: torch.Tensor | None
+            mask of the valid positions; not supported by convolutional modules,
+            must be None
 
         Returns
         -------
@@ -1583,8 +1727,14 @@ class RestrictedConv2dGrowingModule(Conv2dGrowingModule):
         ValueError
             if there is no previous module
         NotImplementedError
-            if the previous module is not of type Conv2dGrowingModule
+            if the previous module is not of type Conv2dGrowingModule, or if a
+            position mask is given
         """
+        if position_mask is not None:
+            raise NotImplementedError(
+                f"The position mask is not supported by {type(self).__name__}. "
+                f"(error in {self.name})"
+            )
         if desired_activation is None:
             desired_activation = self.pre_activity.grad
             assert isinstance(desired_activation, torch.Tensor), (
@@ -1631,12 +1781,20 @@ class RestrictedConv2dGrowingModule(Conv2dGrowingModule):
                 f"for {type(self.previous_module)} as previous module."
             )
 
-    def compute_cross_covariance_update(self) -> tuple[torch.Tensor, int]:
+    def compute_cross_covariance_update(
+        self, position_mask: torch.Tensor | None = None
+    ) -> tuple[torch.Tensor, int]:
         """
         Compute the update of the tensor P := B[-2] <x> B[-1].
         Precisely: P(ab) = Bc[-2](iax) Bc[-1](ibx)
         where Bc[-2] is the unfolded input of the previous layer
         and Bc[-1] is the unfolded input of the current layer.
+
+        Parameters
+        ----------
+        position_mask: torch.Tensor | None
+            mask of the valid positions; not supported by convolutional modules,
+            must be None
 
         Returns
         -------
@@ -1650,8 +1808,14 @@ class RestrictedConv2dGrowingModule(Conv2dGrowingModule):
         ValueError
             if there is no previous module
         NotImplementedError
-            if the previous module is not of type Conv2dGrowingModule
+            if the previous module is not of type Conv2dGrowingModule, or if a
+            position mask is given
         """
+        if position_mask is not None:
+            raise NotImplementedError(
+                f"The position mask is not supported by {type(self).__name__}. "
+                f"(error in {self.name})"
+            )
         if self.previous_module is None:
             raise ValueError(
                 f"No previous module for {self.name}. Thus the cross covariance is "
@@ -1746,9 +1910,10 @@ class RestrictedConv2dGrowingModule(Conv2dGrowingModule):
         use_projection: bool = True,
         ignore_singular_values: bool = False,
         use_fisher: bool = False,
-        fisher_shrinkage: float = 0.0,
+        fisher_shrinkage: ShrinkageOption = 0.0,
         collect_spectra: bool = False,
         worst_case_numerical_floor: bool = True,
+        covariance_shrinkage: ShrinkageOption = 0.0,
     ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor, torch.Tensor]:
         """
         Compute the optimal added parameters to extend the input layer.
@@ -1787,17 +1952,21 @@ class RestrictedConv2dGrowingModule(Conv2dGrowingModule):
         use_fisher: bool
             if True, use the empirical Fisher / gradient covariance as
             preconditioner on the output side.
-        fisher_shrinkage: float
-            shrinkage intensity alpha in [0, 1]. If > 0, replace E by the
-            Ledoit-Wolf-style convex combination
-            (1 - alpha) * E + alpha * tr(E)/d * I and whiten it at
-            the numerical floor without its worst-case term. Only has an effect
-            when ``use_fisher`` is True.
+        fisher_shrinkage: ShrinkageOption
+            shrinkage of E: 0.0 for none, an intensity in (0, 1], or
+            ``"ledoit_wolf"`` (see `GrowingModule._auxiliary_compute_alpha_omega`).
+            A shrunk E is whitened at the numerical floor without its worst-case
+            term. Only has an effect when ``use_fisher`` is True.
         collect_spectra: bool
             if True, record the growth spectra in ``self.growth_spectra``
         worst_case_numerical_floor: bool
             whether the numerical floor includes its worst-case term, the default
             tolerance of `torch.linalg.pinv` (see `numerical_floor_terms`)
+        covariance_shrinkage: ShrinkageOption
+            shrinkage of S, with the same values and the same whitening as
+            ``fisher_shrinkage``. ``"ledoit_wolf"`` needs a K-FAC variant, which
+            convolutions do not support. Only has an effect when
+            ``use_covariance`` is True.
 
         Returns
         -------
@@ -1824,6 +1993,7 @@ class RestrictedConv2dGrowingModule(Conv2dGrowingModule):
             fisher_shrinkage=fisher_shrinkage,
             collect_spectra=collect_spectra,
             worst_case_numerical_floor=worst_case_numerical_floor,
+            covariance_shrinkage=covariance_shrinkage,
         )
 
         k = self.eigenvalues_extension.shape[0]
@@ -2036,7 +2206,9 @@ class FullConv2dGrowingModule(Conv2dGrowingModule):
             )
 
     def compute_m_prev_update(
-        self, desired_activation: torch.Tensor | None = None
+        self,
+        desired_activation: torch.Tensor | None = None,
+        position_mask: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, int]:
         """
         Compute the update of the tensor M_{-2} := B[-2] <x> dA.
@@ -2047,6 +2219,9 @@ class FullConv2dGrowingModule(Conv2dGrowingModule):
         ----------
         desired_activation: torch.Tensor | None
             desired variation direction of the output  of the layer
+        position_mask: torch.Tensor | None
+            mask of the valid positions; not supported by convolutional modules,
+            must be None
 
         Returns
         -------
@@ -2060,8 +2235,14 @@ class FullConv2dGrowingModule(Conv2dGrowingModule):
         ValueError
             if there is no previous module
         NotImplementedError
-            if the previous module is not of type Conv2dGrowingModule
+            if the previous module is not of type Conv2dGrowingModule, or if a
+            position mask is given
         """
+        if position_mask is not None:
+            raise NotImplementedError(
+                f"The position mask is not supported by {type(self).__name__}. "
+                f"(error in {self.name})"
+            )
         if desired_activation is None:
             desired_activation = self.pre_activity.grad
             assert isinstance(desired_activation, torch.Tensor), (
@@ -2097,11 +2278,19 @@ class FullConv2dGrowingModule(Conv2dGrowingModule):
                 f"for {type(self.previous_module)} as previous module."
             )
 
-    def compute_s_growth_update(self) -> tuple[torch.Tensor, int]:
+    def compute_s_growth_update(
+        self, position_mask: torch.Tensor | None = None
+    ) -> tuple[torch.Tensor, int]:
         r"""
         Compute the update of the tensor S_growth.
         With the input tensor B, the update is
         S_growth := (Bt)^T Bt \in (C dd, C dd).
+
+        Parameters
+        ----------
+        position_mask: torch.Tensor | None
+            mask of the valid positions; not supported by convolutional modules,
+            must be None
 
         Returns
         -------
@@ -2109,7 +2298,17 @@ class FullConv2dGrowingModule(Conv2dGrowingModule):
             update of the tensor S_growth
         int
             number of samples used to compute the update
+
+        Raises
+        ------
+        NotImplementedError
+            if a position mask is given
         """
+        if position_mask is not None:
+            raise NotImplementedError(
+                f"The position mask is not supported by {type(self).__name__}. "
+                f"(error in {self.name})"
+            )
         return (
             torch.einsum(
                 "ijea, ijeb -> ab",
@@ -2119,12 +2318,20 @@ class FullConv2dGrowingModule(Conv2dGrowingModule):
             self.masked_unfolded_prev_input.shape[0],
         )
 
-    def compute_cross_covariance_update(self) -> tuple[torch.Tensor, int]:
+    def compute_cross_covariance_update(
+        self, position_mask: torch.Tensor | None = None
+    ) -> tuple[torch.Tensor, int]:
         """
         Compute the update of the tensor P := B[-2] <x> B[-1].
         Precisely: P(abe) = Bt[-2](ixab) Bc[-1](iex)
         where Bt[-2] is the masked unfolded input of the previous layer
         and Bc[-1] is the unfolded input of the current layer.
+
+        Parameters
+        ----------
+        position_mask: torch.Tensor | None
+            mask of the valid positions; not supported by convolutional modules,
+            must be None
 
         Returns
         -------
@@ -2138,8 +2345,14 @@ class FullConv2dGrowingModule(Conv2dGrowingModule):
         ValueError
             if there is no previous module
         NotImplementedError
-            if the previous module is not of type Conv2dGrowingModule
+            if the previous module is not of type Conv2dGrowingModule, or if a
+            position mask is given
         """
+        if position_mask is not None:
+            raise NotImplementedError(
+                f"The position mask is not supported by {type(self).__name__}. "
+                f"(error in {self.name})"
+            )
         if self.previous_module is None:
             raise ValueError(
                 f"No previous module for {self.name}. Thus the cross covariance"
@@ -2213,9 +2426,10 @@ class FullConv2dGrowingModule(Conv2dGrowingModule):
         use_projection: bool = True,
         ignore_singular_values: bool = False,
         use_fisher: bool = False,
-        fisher_shrinkage: float = 0.0,  # noqa: ARG002
+        fisher_shrinkage: ShrinkageOption = 0.0,  # noqa: ARG002
         collect_spectra: bool = False,
         worst_case_numerical_floor: bool = True,
+        covariance_shrinkage: ShrinkageOption = 0.0,
     ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor, torch.Tensor]:
         """
         Compute the optimal added parameters to extend the input layer.
@@ -2256,7 +2470,7 @@ class FullConv2dGrowingModule(Conv2dGrowingModule):
             preconditioner. Not supported for FullConv2dGrowingModule because
             the SVD output dimension is `out_channels * k_h * k_w`, not
             `out_channels`.
-        fisher_shrinkage: float
+        fisher_shrinkage: ShrinkageOption
             accepted for interface compatibility; has no effect since
             ``use_fisher`` is not supported here (see Raises).
         collect_spectra: bool
@@ -2264,6 +2478,12 @@ class FullConv2dGrowingModule(Conv2dGrowingModule):
         worst_case_numerical_floor: bool
             whether the numerical floor includes its worst-case term, the default
             tolerance of `torch.linalg.pinv` (see `numerical_floor_terms`)
+        covariance_shrinkage: ShrinkageOption
+            shrinkage of S: 0.0 for none, an intensity in (0, 1], or
+            ``"ledoit_wolf"``, which needs a K-FAC variant, which convolutions do
+            not support (see `GrowingModule._auxiliary_compute_alpha_omega`). A
+            shrunk S is whitened at the numerical floor without its worst-case
+            term. Only has an effect when ``use_covariance`` is True.
 
         Returns
         -------
@@ -2297,6 +2517,7 @@ class FullConv2dGrowingModule(Conv2dGrowingModule):
             ignore_singular_values=ignore_singular_values,
             collect_spectra=collect_spectra,
             worst_case_numerical_floor=worst_case_numerical_floor,
+            covariance_shrinkage=covariance_shrinkage,
         )
 
         k = self.eigenvalues_extension.shape[0]

@@ -683,6 +683,22 @@ class TestGrowingDAG(TorchTestCase):
         for call in wrapped.call_args_list:
             self.assertIs(call.kwargs["worst_case_numerical_floor"], False)
 
+    def test_update_computation_position_mask_not_supported(self) -> None:
+        """GrowingDAG.update_computation forwards a position mask to its merge
+        nodes, which do not support it: NotImplementedError is raised."""
+        self.dag.add_node_with_two_edges(
+            self.dag.root, "1", self.dag.end, node_attributes=self.init_node_attributes
+        )
+        self.dag.get_node_module(self.dag.root).store_activity = True
+        self.dag.init_computation()
+        x = torch.rand((50, self.in_features), device=global_device())
+        y = torch.rand((50, self.out_features), device=global_device())
+        self.loss_fn(self.dag(x), y).backward()
+
+        mask = torch.ones(50, dtype=torch.bool, device=global_device())
+        with self.assertRaises(NotImplementedError):
+            self.dag.update_computation(position_mask=mask)
+
     def test_compute_optimal_delta_use_fisher_not_implemented(self) -> None:
         """use_fisher is not supported for GrowingDAG: delta computation for
         DAG nodes goes through MergeGrowingModule.compute_optimal_delta, which
@@ -705,6 +721,17 @@ class TestGrowingDAG(TorchTestCase):
             self.dag.compute_optimal_delta(use_fisher=True)
         with self.assertRaises(NotImplementedError):
             self.dag.compute_optimal_updates(use_fisher=True)
+
+    def test_compute_optimal_delta_covariance_shrinkage_not_implemented(self) -> None:
+        """A non-zero covariance_shrinkage is not supported for GrowingDAG, whose
+        delta goes through MergeGrowingModule.compute_optimal_delta, which does not
+        shrink S: it raises NotImplementedError."""
+        for shrinkage in (0.5, "ledoit_wolf"):
+            with self.subTest(shrinkage=shrinkage):
+                with self.assertRaises(NotImplementedError):
+                    self.dag.compute_optimal_delta(covariance_shrinkage=shrinkage)
+                with self.assertRaises(NotImplementedError):
+                    self.dag.compute_optimal_updates(covariance_shrinkage=shrinkage)
 
     def test_calculate_bottleneck(self) -> None:
         expansions = [

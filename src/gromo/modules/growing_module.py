@@ -17,7 +17,9 @@ import torch.nn.modules.activation as activation_mod
 import torch.nn.modules.dropout as dropout_mod
 
 from gromo.config.loader import load_config
-from gromo.utils.tensor_statistic import TensorStatistic
+from gromo.utils.kfac import KFACVariant
+from gromo.utils.shrinkage import ShrinkageOption, check_shrinkage, fixed_shrinkage
+from gromo.utils.tensor_statistic import KroneckerFactorStatistic, TensorStatistic
 from gromo.utils.tools import (
     KnownThresholdRuleName,
     SpectrumThreshold,
@@ -40,32 +42,6 @@ GRADIENT_COMPUTATION_EPSILON = 1e-5  # Small perturbation for gradient computati
 # Signature of the layer extension initializations, see
 # `GrowingModule.KNOWN_EXTENSION_INITS`.
 ExtensionInit = Callable[[torch.Tensor, torch.Tensor | None, int], None]
-
-
-def _shrink_psd_matrix(matrix: torch.Tensor, shrinkage: float) -> torch.Tensor:
-    """Ledoit-Wolf-style ridge shrinkage of a positive semi-definite matrix.
-
-    Replaces M by the convex combination (1 - alpha) * M + alpha * tr(M)/d * I,
-    which keeps M positive definite (hence invertible/full-rank) even when its
-    empirical spectrum sits at or below the usual whitening threshold.
-
-    Parameters
-    ----------
-    matrix: torch.Tensor
-        positive semi-definite matrix M, of shape (d, d)
-    shrinkage: float
-        shrinkage intensity alpha in [0, 1]
-
-    Returns
-    -------
-    torch.Tensor
-        the shrunk matrix M
-    """
-    assert 0.0 <= shrinkage <= 1.0, f"shrinkage must be in [0, 1], got {shrinkage}"
-    d = matrix.shape[0]
-    return (1 - shrinkage) * matrix + shrinkage * (matrix.trace() / d) * torch.eye(
-        d, device=matrix.device, dtype=matrix.dtype
-    )
 
 
 @overload
@@ -105,6 +81,50 @@ def _bind_threshold(
         resolve_threshold_rule(threshold),  # ty: ignore[invalid-argument-type]
         statistic,
     )
+
+
+def _read_factor(
+    statistic: TensorStatistic, shrinkage: ShrinkageOption
+) -> tuple[torch.Tensor, dict[str, Any] | None]:
+    """Read a curvature factor for the growth, with the record of its shrinkage.
+
+    The Ledoit-Wolf estimate is computed by the statistic. A fixed intensity is not
+    applied here: the caller shrinks the matrix after casting it to the dtype of the
+    computation.
+
+    Parameters
+    ----------
+    statistic: TensorStatistic
+        statistic of the factor, S or E
+    shrinkage: ShrinkageOption
+        shrinkage asked for the factor, already checked
+
+    Returns
+    -------
+    torch.Tensor
+        ``statistic.estimate("ledoit_wolf")`` for ``"ledoit_wolf"``,
+        ``statistic()`` otherwise
+    dict[str, Any] | None
+        record of the shrinkage for ``growth_spectra["shrinkage"]``: None without
+        shrinkage, ``{"method": "fixed", "intensity": ...}`` for a fixed intensity,
+        and for Ledoit-Wolf the method and the scalars of the estimate
+    """
+    if isinstance(shrinkage, str):
+        matrix = statistic.estimate(shrinkage)
+        # only a KroneckerFactorStatistic returns a Ledoit-Wolf estimate
+        assert isinstance(statistic, KroneckerFactorStatistic)
+        estimate = statistic.last_ledoit_wolf
+        assert estimate is not None
+        return matrix, {
+            "method": "ledoit_wolf",
+            "intensity": estimate.intensity,
+            "mean_eigenvalue": estimate.mean_eigenvalue,
+            "beta2": estimate.beta2,
+            "delta2": estimate.delta2,
+            "effective_samples": estimate.effective_samples,
+        }
+    record = {"method": "fixed", "intensity": shrinkage} if shrinkage > 0 else None
+    return statistic(), record
 
 
 def _cast_spectra(spectra: dict[str, Any], dtype: torch.dtype) -> dict[str, Any]:
@@ -406,10 +426,21 @@ class MergeGrowingModule(torch.nn.Module):
 
         return v_proj
 
-    def compute_s_update(self) -> tuple[torch.Tensor, int]:
+    def compute_s_update(
+        self, position_mask: torch.Tensor | None = None
+    ) -> tuple[torch.Tensor, int]:
         """
         Compute the update of the tensor S. Should be added to the type of layer.
 
+        Parameters
+        ----------
+        position_mask : torch.Tensor | None
+            mask of the valid positions, of shape ``input.shape[:-1]``, e.g. (N, R)
+            for an input of shape (N, R, d); a non-zero entry marks a valid
+            position. The statistics sum over the valid positions only, but the
+            sample count stays the number of sequences N. Ignored for 2-D inputs.
+            None, by default, uses every position.
+
         Returns
         -------
         torch.Tensor
@@ -424,10 +455,21 @@ class MergeGrowingModule(torch.nn.Module):
         """
         raise NotImplementedError
 
-    def compute_previous_s_update(self) -> tuple[torch.Tensor, int]:
+    def compute_previous_s_update(
+        self, position_mask: torch.Tensor | None = None
+    ) -> tuple[torch.Tensor, int]:
         """
         Compute the update of the tensor S for the input of all previous modules.
 
+        Parameters
+        ----------
+        position_mask : torch.Tensor | None
+            mask of the valid positions, of shape ``input.shape[:-1]``, e.g. (N, R)
+            for an input of shape (N, R, d); a non-zero entry marks a valid
+            position. The statistics sum over the valid positions only, but the
+            sample count stays the number of sequences N. Ignored for 2-D inputs.
+            None, by default, uses every position.
+
         Returns
         -------
         torch.Tensor
@@ -442,9 +484,20 @@ class MergeGrowingModule(torch.nn.Module):
         """
         raise NotImplementedError
 
-    def compute_previous_m_update(self) -> tuple[torch.Tensor, int]:
+    def compute_previous_m_update(
+        self, position_mask: torch.Tensor | None = None
+    ) -> tuple[torch.Tensor, int]:
         """
         Compute the update of the tensor M for the input of all previous modules.
+
+        Parameters
+        ----------
+        position_mask : torch.Tensor | None
+            mask of the valid positions, of shape ``input.shape[:-1]``, e.g. (N, R)
+            for an input of shape (N, R, d); a non-zero entry marks a valid
+            position. The statistics sum over the valid positions only, but the
+            sample count stays the number of sequences N. Ignored for 2-D inputs.
+            None, by default, uses every position.
 
         Returns
         -------
@@ -484,6 +537,7 @@ class MergeGrowingModule(torch.nn.Module):
     def update_computation(
         self,
         update_covariance_loss_gradient: bool = True,  # noqa: ARG002
+        position_mask: torch.Tensor | None = None,
     ) -> None:
         """
         Update the computation of the optimal added parameters.
@@ -493,15 +547,50 @@ class MergeGrowingModule(torch.nn.Module):
         update_covariance_loss_gradient: bool
             accepted for interface compatibility; merge modules have no
             gradient-covariance statistic.
+        position_mask : torch.Tensor | None
+            mask of the valid positions; not supported by merge modules, must be None
+
+        Raises
+        ------
+        NotImplementedError
+            if a position mask is given
         """
+        if position_mask is not None:
+            raise NotImplementedError(
+                f"The position mask is not supported by {type(self).__name__}. "
+                f"(error in {self.name})"
+            )
         self.tensor_s.update()
         if self.previous_tensor_s is not None:
             self.previous_tensor_s.update()
         if self.previous_tensor_m is not None:
             self.previous_tensor_m.update()
 
-    def update_covariance_loss_gradient(self, count_samples: bool = True) -> None:
-        """No-op: merge modules have no gradient-covariance statistic."""
+    def update_covariance_loss_gradient(
+        self,
+        count_samples: bool = True,  # noqa: ARG002
+        position_mask: torch.Tensor | None = None,
+    ) -> None:
+        """
+        No-op: merge modules have no gradient-covariance statistic.
+
+        Parameters
+        ----------
+        count_samples : bool
+            accepted for interface compatibility
+        position_mask : torch.Tensor | None
+            mask of the valid positions; not supported by merge modules, must be None
+
+        Raises
+        ------
+        NotImplementedError
+            if a position mask is given
+        """
+        if position_mask is not None:
+            raise NotImplementedError(
+                f"The position mask is not supported by {type(self).__name__}. "
+                f"(error in {self.name})"
+            )
 
     def clear_pre_activity_grad(self) -> None:
         """Clear the retained gradient of the stored input (this module's pre-activity).
@@ -1010,6 +1099,8 @@ class GrowingModule(torch.nn.Module):
         self._pre_activity: torch.Tensor | None = None
         self._input_size: tuple[int, ...] | None = None
 
+        # K-FAC variant of tensor_s and covariance_loss_gradient, see set_kfac_variant
+        self._kfac_variant: KFACVariant | None = None
         self._tensor_s = TensorStatistic(
             tensor_s_shape,
             update_function=self.compute_s_update,
@@ -1757,9 +1848,20 @@ class GrowingModule(torch.nn.Module):
         )
         return self.pre_activity.grad - self.optimal_delta_layer(input_vector)
 
-    def compute_s_update(self) -> tuple[torch.Tensor, int]:
+    def compute_s_update(
+        self, position_mask: torch.Tensor | None = None
+    ) -> tuple[torch.Tensor, int]:
         """
         Compute the update of the tensor S. Should be added to the type of layer.
+
+        Parameters
+        ----------
+        position_mask : torch.Tensor | None
+            mask of the valid positions, of shape ``input.shape[:-1]``, e.g. (N, R)
+            for an input of shape (N, R, d); a non-zero entry marks a valid
+            position. The statistics sum over the valid positions only, but the
+            sample count stays the number of sequences N. Ignored for 2-D inputs.
+            None, by default, uses every position.
 
         Returns
         -------
@@ -1824,8 +1926,138 @@ class GrowingModule(torch.nn.Module):
             f" tensor_s, not the current module's tensor_s."
         )
 
+    @property
+    def kfac_variant(self) -> KFACVariant | None:
+        """K-FAC variant of ``tensor_s`` and ``covariance_loss_gradient``.
+
+        None, by default, for the plain statistics S and E. Set it with
+        `set_kfac_variant`.
+
+        Returns
+        -------
+        KFACVariant | None
+            the K-FAC variant, or None
+        """
+        return self._kfac_variant
+
+    def set_kfac_variant(self, variant: KFACVariant | None) -> None:
+        """Choose the statistics behind ``tensor_s`` and ``covariance_loss_gradient``.
+
+        With a variant, they become the K-FAC factors A and B of this variant (see
+        `KroneckerFactorStatistic`). The inputs have a large mean (the column of
+        ones of the bias, non-centred features), so A is not assumed centred
+        (``assume_centered=False``): it is accumulated about a shift and its
+        Ledoit-Wolf estimate shrinks the centred A. The gradients have a mean close
+        to zero, so B is assumed centred (``assume_centered=True``): no shift, and
+        its Ledoit-Wolf estimate shrinks B as it is; to centre B instead, build it
+        with ``assume_centered=False`` below. With None, the plain statistics S and E.
+        The other statistics are unchanged. As
+        ``tensor_s_growth`` is the previous
+        module's ``tensor_s``, the S used to grow this layer follows the variant of
+        the previous module.
+
+        Call it before ``init_computation``: the statistics are rebuilt, so the
+        values already accumulated are discarded. Nothing happens when the variant
+        does not change.
+
+        Parameters
+        ----------
+        variant: KFACVariant | None
+            the K-FAC variant, or None for the plain statistics
+
+        Raises
+        ------
+        NotImplementedError
+            if a variant is given and the previous module is a MergeGrowingModule,
+            which owns ``tensor_s``
+        """
+        if variant == self._kfac_variant:
+            return
+        if variant is not None and isinstance(self.previous_module, MergeGrowingModule):
+            raise NotImplementedError(
+                f"K-FAC variants are not supported after a MergeGrowingModule, which "
+                f"owns tensor_s. (error in {self.name})"
+            )
+        self._kfac_variant = variant
+        self._tensor_s = self._new_tensor_s()
+        if variant is None:
+            self.covariance_loss_gradient = TensorStatistic(
+                None,
+                update_function=self.compute_covariance_loss_gradient_update,
+                device=self.device,
+                name=self.covariance_loss_gradient.name,
+            )
+        else:
+            self.covariance_loss_gradient = KroneckerFactorStatistic(
+                variant,
+                "gradient",
+                self._gradient_positions,
+                assume_centered=True,
+                device=self.device,
+                name=self.covariance_loss_gradient.name,
+            )
+
+    def _new_tensor_s(self) -> TensorStatistic:
+        """Build an empty statistic for ``_tensor_s``, following the K-FAC variant.
+
+        Returns
+        -------
+        TensorStatistic
+            the plain S, of shape (in_features + use_bias, in_features + use_bias),
+            without variant; the factor A of the variant otherwise. It keeps the
+            name of the current ``_tensor_s``.
+        """
+        if self._kfac_variant is None:
+            size = self.in_features + (1 if self.use_bias else 0)
+            return TensorStatistic(
+                (size, size),
+                update_function=self.compute_s_update,
+                device=self.device,
+                name=self._tensor_s.name,
+            )
+        return KroneckerFactorStatistic(
+            self._kfac_variant,
+            "input",
+            self._input_positions,
+            assume_centered=False,
+            device=self.device,
+            name=self._tensor_s.name,
+        )
+
+    def _input_positions(self) -> torch.Tensor:
+        """Input of the layer, bias column included: the positions of the factor A.
+
+        Returns
+        -------
+        torch.Tensor
+            ``input_extended``, of shape (N, *, in_features + use_bias)
+        """
+        return self.input_extended
+
+    def _gradient_positions(self) -> torch.Tensor:
+        """Gradient of the loss with respect to the pre-activation: the positions of
+        the factor B.
+
+        Returns
+        -------
+        torch.Tensor
+            ``pre_activity.grad``, of shape (N, *, out_features)
+        """
+        assert self.store_pre_activity, (
+            f"The pre-activity must be stored to compute the gradient factor. "
+            f"(error in {self.name})"
+        )
+        gradient = self.pre_activity.grad
+        assert gradient is not None, (
+            f"The gradient of the pre-activity must be available to compute the "
+            f"gradient factor. (error in {self.name})"
+        )
+        return gradient
+
     def compute_m_update(
-        self, desired_activation: torch.Tensor | None = None
+        self,
+        desired_activation: torch.Tensor | None = None,
+        position_mask: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, int]:
         """
         Compute the update of the tensor M. Should be added to the type of layer.
@@ -1834,6 +2066,12 @@ class GrowingModule(torch.nn.Module):
         ----------
         desired_activation: torch.Tensor | None
             desired variation direction of the output  of the layer
+        position_mask : torch.Tensor | None
+            mask of the valid positions, of shape ``input.shape[:-1]``, e.g. (N, R)
+            for an input of shape (N, R, d); a non-zero entry marks a valid
+            position. The statistics sum over the valid positions only, but the
+            sample count stays the number of sequences N. Ignored for 2-D inputs.
+            None, by default, uses every position.
 
         Returns
         -------
@@ -1850,7 +2088,9 @@ class GrowingModule(torch.nn.Module):
         raise NotImplementedError
 
     def compute_m_prev_update(
-        self, desired_activation: torch.Tensor | None = None
+        self,
+        desired_activation: torch.Tensor | None = None,
+        position_mask: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, int]:
         """
         Compute the update of the tensor M_{-2} := dA B[-2]^T.
@@ -1859,6 +2099,12 @@ class GrowingModule(torch.nn.Module):
         ----------
         desired_activation: torch.Tensor | None
             desired variation direction of the output  of the layer
+        position_mask : torch.Tensor | None
+            mask of the valid positions, of shape ``input.shape[:-1]``, e.g. (N, R)
+            for an input of shape (N, R, d); a non-zero entry marks a valid
+            position. The statistics sum over the valid positions only, but the
+            sample count stays the number of sequences N. Ignored for 2-D inputs.
+            None, by default, uses every position.
 
         Returns
         -------
@@ -1874,9 +2120,20 @@ class GrowingModule(torch.nn.Module):
         """
         raise NotImplementedError
 
-    def compute_cross_covariance_update(self) -> tuple[torch.Tensor, int]:
+    def compute_cross_covariance_update(
+        self, position_mask: torch.Tensor | None = None
+    ) -> tuple[torch.Tensor, int]:
         """
         Compute the update of the tensor C := B[-1] B[-2]^T.
+
+        Parameters
+        ----------
+        position_mask : torch.Tensor | None
+            mask of the valid positions, of shape ``input.shape[:-1]``, e.g. (N, R)
+            for an input of shape (N, R, d); a non-zero entry marks a valid
+            position. The statistics sum over the valid positions only, but the
+            sample count stays the number of sequences N. Ignored for 2-D inputs.
+            None, by default, uses every position.
 
         Returns
         -------
@@ -1912,12 +2169,22 @@ class GrowingModule(torch.nn.Module):
 
     def compute_covariance_loss_gradient_update(
         self,
+        position_mask: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, int]:
         """
         Compute the update of the empirical Fisher / gradient covariance
         :math:`E_s = dA^T dA` summed over the batch (and over spatial positions
         for convolutional layers), i.e. the sum of per-sample outer products.
         Should be implemented by each layer type.
+
+        Parameters
+        ----------
+        position_mask : torch.Tensor | None
+            mask of the valid positions, of shape ``input.shape[:-1]``, e.g. (N, R)
+            for an input of shape (N, R, d); a non-zero entry marks a valid
+            position. The statistics sum over the valid positions only, but the
+            sample count stays the number of sequences N. Ignored for 2-D inputs.
+            None, by default, uses every position.
 
         Returns
         -------
@@ -2373,9 +2640,10 @@ class GrowingModule(torch.nn.Module):
         dtype: torch.dtype = torch.float32,
         force_pseudo_inverse: bool = False,
         use_fisher: bool = False,
-        fisher_shrinkage: float = 0.0,
+        fisher_shrinkage: ShrinkageOption = 0.0,
         collect_delta_spectrum: bool = False,
         worst_case_numerical_floor: bool = True,
+        covariance_shrinkage: ShrinkageOption = 0.0,
     ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | float]:
         r"""
         Compute the optimal delta for the layer using current S and M tensors.
@@ -2404,12 +2672,13 @@ class GrowingModule(torch.nn.Module):
             if True, use the empirical Fisher / gradient covariance as a left
             preconditioner. Relies on the independence hypothesis from the math
             notes (`@hyp:independence`).
-        fisher_shrinkage: float
-            Shrinkage intensity alpha in [0, 1]. If > 0, shrink the gradient
-            covariance E to (1 - alpha) * E + alpha * tr(E)/d * I before using
-            it as a preconditioner, so a near-singular E does not force the
-            pseudo-inverse fallback below. Only has an effect when
-            ``use_fisher`` is True.
+        fisher_shrinkage: ShrinkageOption
+            shrinkage of the gradient covariance E (see `TensorStatistic.estimate`):
+            0.0 for none; an intensity alpha in (0, 1] for
+            (1 - alpha) * E + alpha * tr(E)/d * I; ``"ledoit_wolf"`` for the
+            Ledoit-Wolf estimate, which needs a K-FAC variant. A shrunk E is
+            invertible, so it does not force the pseudo-inverse fallback below.
+            Only has an effect when ``use_fisher`` is True.
         collect_delta_spectrum: bool
             if True, record the singular values of the optimal delta under the
             ``"delta"`` key of ``self.growth_spectra``. This is an additional
@@ -2417,6 +2686,11 @@ class GrowingModule(torch.nn.Module):
         worst_case_numerical_floor: bool
             whether the numerical floor of the pseudo-inverses includes its
             worst-case term (see `optimal_delta`)
+        covariance_shrinkage: ShrinkageOption
+            shrinkage of the input covariance S, with the same values as
+            ``fisher_shrinkage``. An invalid shrinkage option raises ValueError
+            (see `check_shrinkage`), even when it has no effect, and so does
+            ``"ledoit_wolf"`` for a statistic without K-FAC variant.
 
         Returns
         -------
@@ -2424,15 +2698,15 @@ class GrowingModule(torch.nn.Module):
             optimal delta for the weights, the biases if needed and
             the first order decrease
         """
-        tensor_s = self.tensor_s()
+        check_shrinkage(covariance_shrinkage)
+        check_shrinkage(fisher_shrinkage)
+        tensor_s = self.tensor_s.estimate(covariance_shrinkage)
         tensor_m = self.tensor_m()
         tensor_covariance_loss_gradient = (
-            self.covariance_loss_gradient() if use_fisher else None
+            self.covariance_loss_gradient.estimate(fisher_shrinkage)
+            if use_fisher
+            else None
         )
-        if tensor_covariance_loss_gradient is not None and fisher_shrinkage > 0:
-            tensor_covariance_loss_gradient = _shrink_psd_matrix(
-                tensor_covariance_loss_gradient, fisher_shrinkage
-            )
 
         delta_spectra: dict[str, Any] | None = {} if collect_delta_spectrum else None
         self.delta_raw, parameter_update_decrease = optimal_delta(
@@ -2473,9 +2747,10 @@ class GrowingModule(torch.nn.Module):
         use_projection: bool = True,
         ignore_singular_values: bool = False,
         use_fisher: bool = False,
-        fisher_shrinkage: float = 0.0,
+        fisher_shrinkage: ShrinkageOption = 0.0,
         collect_spectra: bool = False,
         worst_case_numerical_floor: bool = True,
+        covariance_shrinkage: ShrinkageOption = 0.0,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """
         Auxiliary function to compute the optimal added parameters (alpha, omega, k)
@@ -2512,21 +2787,30 @@ class GrowingModule(torch.nn.Module):
         use_fisher: bool
             if True, use the covariance of the loss gradient as an additional
             preconditioner when computing the neuron extension
-        fisher_shrinkage: float
-            shrinkage intensity alpha in [0, 1]. If > 0, replace E by the
-            Ledoit-Wolf-style convex combination
-            (1 - alpha) * E + alpha * tr(E)/d * I and whiten it at the numerical
-            floor without its worst-case term, which could cut the shrunk
-            eigenvalues alpha * tr(E)/d. In bfloat16, the precision term of the
-            floor (eps * lambda_1, about 7.8e-3 * lambda_1) still truncates E when
-            alpha * tr(E)/d falls below it.
+        fisher_shrinkage: ShrinkageOption
+            shrinkage of E (see `TensorStatistic.estimate`): 0.0 for none; an
+            intensity alpha in (0, 1] for the convex combination
+            (1 - alpha) * E + alpha * tr(E)/d * I; ``"ledoit_wolf"`` for the
+            Ledoit-Wolf estimate, which needs a K-FAC variant. A shrunk E is
+            whitened at the numerical floor without its worst-case term, which
+            could cut the shrunk eigenvalues, and without ``numerical_threshold``.
+            In bfloat16, the precision term of the floor (eps * lambda_1, about
+            7.8e-3 * lambda_1) still truncates E when its shrunk eigenvalues fall
+            below it. Only has an effect when ``use_fisher`` is True.
         collect_spectra: bool
-            if True, record the whitening spectra of S and E and the singular
-            values of the SVD target under the ``"matrix_s"``, ``"matrix_e"`` and
-            ``"extension"`` keys of ``self.growth_spectra``
+            if True, record the whitening spectra of S and E, the singular values
+            of the SVD target and the shrinkage of S and E under the
+            ``"matrix_s"``, ``"matrix_e"``, ``"extension"`` and ``"shrinkage"`` keys
+            of ``self.growth_spectra``
         worst_case_numerical_floor: bool
             whether the numerical floor includes its worst-case term, the default
             tolerance of `torch.linalg.pinv` (see `numerical_floor_terms`)
+        covariance_shrinkage: ShrinkageOption
+            shrinkage of S, with the same values and the same whitening as
+            ``fisher_shrinkage``. Only has an effect when ``use_covariance`` is
+            True. An invalid shrinkage option raises ValueError (see
+            `check_shrinkage`), even when it has no effect, and so does
+            ``"ledoit_wolf"`` for a statistic without K-FAC variant.
 
         Returns
         -------
@@ -2537,6 +2821,8 @@ class GrowingModule(torch.nn.Module):
             f"No previous module for {self.name}."
             "Therefore neuron addition is not possible."
         )
+        check_shrinkage(covariance_shrinkage)
+        check_shrinkage(fisher_shrinkage)
 
         # Determine matrix_n based on use_projection
         if use_projection:
@@ -2544,11 +2830,22 @@ class GrowingModule(torch.nn.Module):
         else:
             matrix_n = -self.tensor_m_prev()
 
-        # Determine matrix_s based on use_covariance
-        matrix_s = self.tensor_s_growth() if use_covariance else None
-
-        # Determine matrix_e based on use_fisher (current layer's gradient covariance)
-        matrix_e = self.covariance_loss_gradient() if use_fisher else None
+        # Determine matrix_s based on use_covariance, and matrix_e based on use_fisher
+        # (current layer's gradient covariance). A fixed shrinkage is applied after
+        # the cast below.
+        shrinkage_records: dict[str, dict[str, Any] | None] = dict.fromkeys(
+            ("matrix_s", "matrix_e")
+        )
+        matrix_s: torch.Tensor | None = None
+        if use_covariance:
+            matrix_s, shrinkage_records["matrix_s"] = _read_factor(
+                self.tensor_s_growth, covariance_shrinkage
+            )
+        matrix_e: torch.Tensor | None = None
+        if use_fisher:
+            matrix_e, shrinkage_records["matrix_e"] = _read_factor(
+                self.covariance_loss_gradient, fisher_shrinkage
+            )
 
         saved_dtype = matrix_n.dtype
         # The statistics share the dtype they were accumulated in, which bounds their
@@ -2561,12 +2858,26 @@ class GrowingModule(torch.nn.Module):
         if matrix_e is not None and matrix_e.dtype != dtype:
             matrix_e = matrix_e.to(dtype=dtype)
 
+        # A shrunk matrix is whitened at the numerical floor only: threshold 0.0 (None
+        # would fall back to the threshold of S) and no worst-case term, which could
+        # cut the shrunk eigenvalues. The other matrix keeps the user's settings.
+        # Bind each threshold to the statistic its matrix was estimated from, and only
+        # when that matrix is used: tensor_s_growth raises when there is none.
+        numerical_threshold_covariance: float | SpectrumThreshold | None = 0.0
+        s_worst_case_numerical_floor = worst_case_numerical_floor
+        if matrix_s is not None and covariance_shrinkage != 0:
+            if not isinstance(covariance_shrinkage, str):
+                matrix_s = fixed_shrinkage(matrix_s, covariance_shrinkage)
+            s_worst_case_numerical_floor = False
+        elif matrix_s is not None:
+            numerical_threshold_covariance = _bind_threshold(
+                numerical_threshold, self.tensor_s_growth
+            )
         e_numerical_threshold: float | SpectrumThreshold | None = None
-        e_worst_case_numerical_floor: bool | None = None
-        if matrix_e is not None and fisher_shrinkage > 0:
-            matrix_e = _shrink_psd_matrix(matrix_e, fisher_shrinkage)
-            # 0.0 is the floor (None would fall back to the threshold of S), and the
-            # worst-case term could cut the shrunk eigenvalues.
+        e_worst_case_numerical_floor = worst_case_numerical_floor
+        if matrix_e is not None and fisher_shrinkage != 0:
+            if not isinstance(fisher_shrinkage, str):
+                matrix_e = fixed_shrinkage(matrix_e, fisher_shrinkage)
             e_numerical_threshold = 0.0
             e_worst_case_numerical_floor = False
         elif matrix_e is not None:
@@ -2575,15 +2886,7 @@ class GrowingModule(torch.nn.Module):
             )
 
         # Call tools function with primitive options.
-        # Bind each threshold to the statistic its matrix was estimated from, and only
-        # when that matrix is used: tensor_s_growth raises when there is none.
         spectra: dict[str, Any] | None = {} if collect_spectra else None
-        if matrix_s is not None:
-            numerical_threshold_covariance = _bind_threshold(
-                numerical_threshold, self.tensor_s_growth
-            )
-        else:
-            numerical_threshold_covariance = 0.0
         alpha, omega, eigenvalues_extension = compute_optimal_added_parameters(
             matrix_s=matrix_s,
             matrix_n=matrix_n,
@@ -2599,7 +2902,7 @@ class GrowingModule(torch.nn.Module):
             e_numerical_threshold=e_numerical_threshold,
             spectra=spectra,
             source_dtype=source_dtype,
-            worst_case_numerical_floor=worst_case_numerical_floor,
+            worst_case_numerical_floor=s_worst_case_numerical_floor,
             e_worst_case_numerical_floor=e_worst_case_numerical_floor,
         )
 
@@ -2608,6 +2911,7 @@ class GrowingModule(torch.nn.Module):
         eigenvalues_extension = eigenvalues_extension.to(dtype=saved_dtype)
 
         if spectra is not None:
+            spectra["shrinkage"] = shrinkage_records
             self.growth_spectra = (self.growth_spectra or {}) | _cast_spectra(
                 spectra, saved_dtype
             )
@@ -2631,9 +2935,10 @@ class GrowingModule(torch.nn.Module):
         use_projection: bool = True,
         ignore_singular_values: bool = False,
         use_fisher: bool = False,
-        fisher_shrinkage: float = 0.0,
+        fisher_shrinkage: ShrinkageOption = 0.0,
         collect_spectra: bool = False,
         worst_case_numerical_floor: bool = True,
+        covariance_shrinkage: ShrinkageOption = 0.0,
     ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor, torch.Tensor]:
         """
         Compute the optimal added parameters to extend the input layer.
@@ -2673,17 +2978,20 @@ class GrowingModule(torch.nn.Module):
         use_fisher: bool
             if True, use the covariance of the loss gradient as an additional
             preconditioner when computing the neuron extension
-        fisher_shrinkage: float
-            shrinkage intensity alpha in [0, 1]. If > 0, replace E by the
-            Ledoit-Wolf-style convex combination
-            (1 - alpha) * E + alpha * tr(E)/d * I and whiten it at
-            the numerical floor without its worst-case term. Only has an effect
-            when ``use_fisher`` is True.
+        fisher_shrinkage: ShrinkageOption
+            shrinkage of E: 0.0 for none, an intensity in (0, 1], or
+            ``"ledoit_wolf"`` (see `_auxiliary_compute_alpha_omega`). A shrunk E is
+            whitened at the numerical floor without its worst-case term. Only has
+            an effect when ``use_fisher`` is True.
         collect_spectra: bool
             if True, record the growth spectra in ``self.growth_spectra``
         worst_case_numerical_floor: bool
             whether the numerical floor includes its worst-case term, the default
             tolerance of `torch.linalg.pinv` (see `numerical_floor_terms`)
+        covariance_shrinkage: ShrinkageOption
+            shrinkage of S, with the same values and the same whitening as
+            ``fisher_shrinkage``. Only has an effect when ``use_covariance`` is
+            True.
 
         Returns
         -------
@@ -2752,10 +3060,11 @@ class GrowingModule(torch.nn.Module):
         use_projection: bool = True,
         ignore_singular_values: bool = False,
         use_fisher: bool = False,
-        fisher_shrinkage: float = 0.0,
+        fisher_shrinkage: ShrinkageOption = 0.0,
         collect_spectra: bool = False,
         collect_delta_spectrum: bool = False,
         worst_case_numerical_floor: bool = True,
+        covariance_shrinkage: ShrinkageOption = 0.0,
     ) -> tuple[torch.Tensor | None, torch.Tensor | None]:
         """
         Compute the optimal update and additional neurons.
@@ -2821,14 +3130,20 @@ class GrowingModule(torch.nn.Module):
         use_fisher: bool
             Whether to use the covariance of the loss gradient as an additional
             preconditioner for delta and neuron-extension computations.
-        fisher_shrinkage: float
-            Shrinkage intensity alpha in [0, 1]. If > 0, shrink the gradient
-            covariance E to (1 - alpha) * E + alpha * tr(E)/d * I and whiten it at
-            the numerical floor without its worst-case term.
+        fisher_shrinkage: ShrinkageOption
+            Shrinkage of the gradient covariance E, towards the multiple of the
+            identity of same trace: 0.0 for none; an intensity alpha in (0, 1] for
+            (1 - alpha) * E + alpha * tr(E)/d * I; ``"ledoit_wolf"`` for the
+            Ledoit-Wolf estimate of the intensity, which needs a K-FAC variant (see
+            `set_kfac_variant` and `KroneckerFactorStatistic`). In the growth, a
+            shrunk E is whitened at the numerical floor without its worst-case
+            term and without ``numerical_threshold``. Only has an effect when
+            ``use_fisher`` is True.
         collect_spectra: bool
             Whether to record the growth spectra in ``self.growth_spectra``: the
             whitening spectra of S and E and the singular values of the SVD
-            target, with the thresholds applied and the resulting counts.
+            target, with the thresholds applied and the resulting counts, and the
+            shrinkage of S and E in the growth.
         collect_delta_spectrum: bool
             Whether to also record the singular values of the optimal delta.
             Requires an additional decomposition, hence a separate flag.
@@ -2837,6 +3152,14 @@ class GrowingModule(torch.nn.Module):
             tolerance of `torch.linalg.pinv` (see `numerical_floor_terms`). It
             applies to the whitening of S and E and to the pseudo-inverses of the
             optimal delta.
+        covariance_shrinkage: ShrinkageOption
+            Shrinkage of the input covariance S, with the same values as
+            ``fisher_shrinkage``. It applies to the S of the delta (this layer's
+            ``tensor_s``) and to the S of the growth (``tensor_s_growth``); a
+            shrunk S is whitened in the growth as a shrunk E. It has no effect
+            where S is not used: in the growth when ``use_covariance`` is False,
+            and in the delta when neither ``compute_delta`` nor ``use_projection``
+            is True.
 
         Returns
         -------
@@ -2856,7 +3179,7 @@ class GrowingModule(torch.nn.Module):
         # - compute_delta=False/use_projection=False: no natural-gradient step,
         #   so set the corresponding first-order term to zero.
         self.growth_spectra = (
-            dict.fromkeys(("delta", "matrix_s", "matrix_e", "extension"))
+            dict.fromkeys(("delta", "matrix_s", "matrix_e", "extension", "shrinkage"))
             if collect_spectra or collect_delta_spectrum
             else None
         )
@@ -2868,6 +3191,7 @@ class GrowingModule(torch.nn.Module):
                 fisher_shrinkage=fisher_shrinkage,
                 collect_delta_spectrum=collect_delta_spectrum,
                 worst_case_numerical_floor=worst_case_numerical_floor,
+                covariance_shrinkage=covariance_shrinkage,
             )
         else:
             self.optimal_delta_layer = None
@@ -2884,6 +3208,7 @@ class GrowingModule(torch.nn.Module):
                     fisher_shrinkage=fisher_shrinkage,
                     collect_delta_spectrum=collect_delta_spectrum,
                     worst_case_numerical_floor=worst_case_numerical_floor,
+                    covariance_shrinkage=covariance_shrinkage,
                 )
             else:
                 self.delta_raw = None
@@ -2911,6 +3236,7 @@ class GrowingModule(torch.nn.Module):
                 fisher_shrinkage=fisher_shrinkage,
                 collect_spectra=collect_spectra,
                 worst_case_numerical_floor=worst_case_numerical_floor,
+                covariance_shrinkage=covariance_shrinkage,
             )
             return alpha_weight, alpha_bias
         elif isinstance(self.previous_module, MergeGrowingModule):
@@ -2953,7 +3279,11 @@ class GrowingModule(torch.nn.Module):
         else:
             raise NotImplementedError
 
-    def update_computation(self, update_covariance_loss_gradient: bool = True) -> None:
+    def update_computation(
+        self,
+        update_covariance_loss_gradient: bool = True,
+        position_mask: torch.Tensor | None = None,
+    ) -> None:
         """
         Update the computation of the optimal added parameters.
 
@@ -2964,6 +3294,12 @@ class GrowingModule(torch.nn.Module):
             multi-backward accumulation schemes (e.g. the true Fisher) where
             E is accumulated separately via update_covariance_loss_gradient
             while S and M keep the real-label gradient.
+        position_mask : torch.Tensor | None
+            mask of the valid positions, of shape ``input.shape[:-1]``, e.g. (N, R)
+            for an input of shape (N, R, d); a non-zero entry marks a valid
+            position. The statistics sum over the valid positions only, but the
+            sample count stays the number of sequences N. Ignored for 2-D inputs.
+            None, by default, uses every position.
 
         Raises
         ------
@@ -2971,22 +3307,26 @@ class GrowingModule(torch.nn.Module):
             if the previous module is neither a GrowingModule nor a
             MergeGrowingModule.
         """
-        self.tensor_s.update()
-        self.tensor_m.update()
+        self.tensor_s.update(position_mask=position_mask)
+        self.tensor_m.update(position_mask=position_mask)
         if update_covariance_loss_gradient:
-            self.covariance_loss_gradient.update()
+            self.covariance_loss_gradient.update(position_mask=position_mask)
         if self.previous_module is None:
             return
         elif isinstance(self.previous_module, GrowingModule):
-            self.tensor_m_prev.update()
-            self.cross_covariance.update()
-            self.tensor_s_growth.update()
+            self.tensor_m_prev.update(position_mask=position_mask)
+            self.cross_covariance.update(position_mask=position_mask)
+            self.tensor_s_growth.update(position_mask=position_mask)
         elif isinstance(self.previous_module, MergeGrowingModule):
-            self.previous_module.update_computation()
+            self.previous_module.update_computation(position_mask=position_mask)
         else:
             raise NotImplementedError
 
-    def update_covariance_loss_gradient(self, count_samples: bool = True) -> None:
+    def update_covariance_loss_gradient(
+        self,
+        count_samples: bool = True,
+        position_mask: torch.Tensor | None = None,
+    ) -> None:
         """
         Update only the gradient-covariance statistic from the current
         pre-activity gradient.
@@ -3005,9 +3345,17 @@ class GrowingModule(torch.nn.Module):
             count the batch into the statistic's sample counter. Pass True on
             the first accumulation pass of a batch and False on the others so
             the passes average as one batch.
+        position_mask : torch.Tensor | None
+            mask of the valid positions, of shape ``input.shape[:-1]``, e.g. (N, R)
+            for an input of shape (N, R, d); a non-zero entry marks a valid
+            position. The statistics sum over the valid positions only, but the
+            sample count stays the number of sequences N. Ignored for 2-D inputs.
+            None, by default, uses every position.
         """
         self.covariance_loss_gradient.updated = False
-        self.covariance_loss_gradient.update(count_samples=count_samples)
+        self.covariance_loss_gradient.update(
+            count_samples=count_samples, position_mask=position_mask
+        )
 
     def clear_pre_activity_grad(self) -> None:
         """
@@ -4499,12 +4847,7 @@ class GrowingModule(torch.nn.Module):
                 bias.index_select(0, keep_idx), requires_grad=bias.requires_grad
             )
         if dim == 1:
-            self._tensor_s = TensorStatistic(
-                (self.in_features + self.use_bias, self.in_features + self.use_bias),
-                update_function=self.compute_s_update,
-                device=self.device,
-                name=self.tensor_s.name,
-            )
+            self._tensor_s = self._new_tensor_s()
         self.tensor_m = TensorStatistic(
             (self.in_features + self.use_bias, self.out_features),
             update_function=self.compute_m_update,

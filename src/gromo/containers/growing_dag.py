@@ -20,6 +20,7 @@ from gromo.modules.linear_growing_module import (
     LinearGrowingModule,
     LinearMergeGrowingModule,
 )
+from gromo.utils.shrinkage import ShrinkageOption
 from gromo.utils.tools import lecun_normal_
 from gromo.utils.training_utils import evaluate_extended_dataset
 from gromo.utils.utils import (
@@ -156,15 +157,37 @@ class GrowingDAG(nx.DiGraph, GrowingContainer):
             else:
                 node_module.init_computation(accumulation_dtype)
 
-    def update_computation(self, update_covariance_loss_gradient: bool = True):
-        """Update statistics computations for all nodes"""
+    def update_computation(
+        self,
+        update_covariance_loss_gradient: bool = True,
+        position_mask: torch.Tensor | None = None,
+    ):
+        """Update statistics computations for all nodes
+
+        The nodes are merge modules, which do not support a mask yet: a mask
+        raises NotImplementedError.
+
+        Parameters
+        ----------
+        update_covariance_loss_gradient: bool
+            if False, skip the gradient-covariance statistic (see
+            GrowingModule.update_computation).
+        position_mask : torch.Tensor | None
+            mask of the valid positions, of shape ``input.shape[:-1]`` of each layer,
+            e.g. (N, R) for inputs of shape (N, R, d); a non-zero entry marks a valid
+            position. The statistics sum over the valid positions only, but the
+            sample count stays the number of sequences N. Ignored by layers with 2-D
+            inputs. None, by default, uses every position. A mask raises
+            NotImplementedError.
+        """
         for node_module in self.get_all_node_modules():
             if node_module._name == self.root:
                 continue
             # node_module.previous_tensor_s.update()
             # node_module.previous_tensor_m.update()
             node_module.update_computation(
-                update_covariance_loss_gradient=update_covariance_loss_gradient
+                update_covariance_loss_gradient=update_covariance_loss_gradient,
+                position_mask=position_mask,
             )
 
     def reset_computation(self):
@@ -184,8 +207,9 @@ class GrowingDAG(nx.DiGraph, GrowingContainer):
         return_deltas: bool = False,
         force_pseudo_inverse: bool = False,
         use_fisher: bool = False,
-        fisher_shrinkage: float = 0.0,  # noqa: ARG002
+        fisher_shrinkage: ShrinkageOption = 0.0,  # noqa: ARG002
         worst_case_numerical_floor: bool = True,
+        covariance_shrinkage: ShrinkageOption = 0.0,
     ):
         """Compute optimal delta for growth procedure for all nodes
 
@@ -200,19 +224,22 @@ class GrowingDAG(nx.DiGraph, GrowingContainer):
             matrix is invertible, by default False
         use_fisher : bool
             not supported for GrowingDAG, see Raises.
-        fisher_shrinkage : float
+        fisher_shrinkage : ShrinkageOption
             not supported for GrowingDAG, see Raises.
         worst_case_numerical_floor : bool
             whether the numerical floor of the pseudo-inverses includes its
             worst-case term (see `optimal_delta`), by default True
+        covariance_shrinkage : ShrinkageOption
+            only 0.0, by default, is supported for GrowingDAG, see Raises.
 
         Raises
         ------
         NotImplementedError
-            if ``use_fisher`` is True: delta computation for DAG nodes goes
-            through ``MergeGrowingModule.compute_optimal_delta``, which
-            aggregates deltas across all incoming edges and has no
-            gradient-covariance (Fisher) statistic of its own.
+            if ``use_fisher`` is True or ``covariance_shrinkage`` is not 0: delta
+            computation for DAG nodes goes through
+            ``MergeGrowingModule.compute_optimal_delta``, which aggregates deltas
+            across all incoming edges and has no gradient-covariance (Fisher)
+            statistic of its own, nor a shrinkage of S.
         """
         if use_fisher:
             raise NotImplementedError(
@@ -221,6 +248,12 @@ class GrowingDAG(nx.DiGraph, GrowingContainer):
                 "MergeGrowingModule.compute_optimal_delta, which aggregates "
                 "deltas across all incoming edges and has no gradient-covariance "
                 "(Fisher) statistic of its own."
+            )
+        if covariance_shrinkage != 0:
+            raise NotImplementedError(
+                "covariance_shrinkage is not supported for GrowingDAG: delta "
+                "computation for DAG nodes goes through "
+                "MergeGrowingModule.compute_optimal_delta, which does not shrink S."
             )
         for node_module in self.get_all_node_modules():
             if node_module._name == self.root:

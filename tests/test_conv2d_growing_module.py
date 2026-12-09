@@ -18,6 +18,7 @@ from gromo.modules.linear_growing_module import (
     LinearGrowingModule,
     LinearMergeGrowingModule,
 )
+from gromo.utils.kfac import KFACVariant
 from gromo.utils.tensor_statistic import TensorStatistic
 from gromo.utils.tools import compute_output_shape_conv
 from gromo.utils.utils import global_device
@@ -1317,6 +1318,39 @@ class TestConv2dGrowingModule(TestConv2dGrowingModuleBase):
         self.assertLessEqual(matrix_s["kept"], matrix_s["total"])
         assert isinstance(demo_out.extended_input_layer, torch.nn.Conv2d)
         self.assertTrue(torch.isfinite(demo_out.extended_input_layer.weight).all())
+
+    def test_covariance_shrinkage(self):
+        """A fixed covariance_shrinkage shrinks S, recorded in the spectra, which is
+        then whitened at the floor and keeps all its directions; "ledoit_wolf"
+        raises ValueError, in the delta and in the growth, as convolutions have no
+        K-FAC variant."""
+        if self._tested_class is Conv2dGrowingModule:
+            self.skipTest("Conv2dGrowingModule does not compute neuron extensions.")
+        demo_in, demo_out = self.demo_couple[True]
+        demo_out.init_computation()
+        y = demo_out(demo_in(self.input_x))
+        torch.nn.functional.mse_loss(y, torch.zeros_like(y)).backward()
+        demo_out.update_computation()
+
+        demo_out.compute_optimal_updates(covariance_shrinkage=0.3, collect_spectra=True)
+        assert demo_out.growth_spectra is not None
+        self.assertEqual(
+            demo_out.growth_spectra["shrinkage"]["matrix_s"],
+            {"method": "fixed", "intensity": 0.3},
+        )
+        matrix_s = demo_out.growth_spectra["matrix_s"]
+        self.assertEqual(matrix_s["kept"], matrix_s["total"])
+        assert isinstance(demo_out.extended_input_layer, torch.nn.Conv2d)
+        self.assertTrue(torch.isfinite(demo_out.extended_input_layer.weight).all())
+
+        for compute_delta in (True, False):
+            with self.subTest(compute_delta=compute_delta):
+                with self.assertRaises(ValueError):
+                    demo_out.compute_optimal_updates(
+                        compute_delta=compute_delta,
+                        use_projection=False,
+                        covariance_shrinkage="ledoit_wolf",
+                    )
 
 
 class TestFullConv2dGrowingModule(TestConv2dGrowingModule):
@@ -2658,6 +2692,105 @@ class TestConv2dPruningValidation(TorchTestCase):
             grouped_layer.prune_layer_in(np.array([0]))
         with self.assertRaises(NotImplementedError):
             grouped_layer.prune_layer_out(np.array([0]))
+
+
+class TestPositionMaskNotSupportedConv(TorchTestCase):
+    """Conv2d and merge modules do not support the position mask: every
+    statistic method must raise NotImplementedError when given a mask."""
+
+    def setUp(self) -> None:
+        torch.manual_seed(0)
+        self.mask = torch.ones(2, 3, dtype=torch.bool, device=global_device())
+
+    def _previous_conv(self) -> Conv2dGrowingModule:
+        return Conv2dGrowingModule(
+            in_channels=2,
+            out_channels=3,
+            kernel_size=3,
+            input_size=(8, 8),
+            device=global_device(),
+        )
+
+    def test_position_mask_not_supported(self) -> None:
+        """Passing a position mask to a Conv2d or merge statistic method raises
+        NotImplementedError, before any computation, for every such method."""
+        merge = Conv2dMergeGrowingModule(
+            in_channels=3,
+            input_size=(6, 6),
+            next_kernel_size=(3, 3),
+            device=global_device(),
+        )
+        with self.subTest(
+            module="Conv2dMergeGrowingModule", method="compute_previous_s_update"
+        ):
+            with self.assertRaises(NotImplementedError):
+                merge.compute_previous_s_update(position_mask=self.mask)
+        with self.subTest(
+            module="Conv2dMergeGrowingModule", method="compute_previous_m_update"
+        ):
+            with self.assertRaises(NotImplementedError):
+                merge.compute_previous_m_update(position_mask=self.mask)
+        with self.subTest(module="Conv2dMergeGrowingModule", method="compute_s_update"):
+            with self.assertRaises(NotImplementedError):
+                merge.compute_s_update(position_mask=self.mask)
+
+        for cls in (RestrictedConv2dGrowingModule, FullConv2dGrowingModule):
+            layer = cls(
+                in_channels=3,
+                out_channels=5,
+                kernel_size=3,
+                previous_module=self._previous_conv(),
+                device=global_device(),
+            )
+            methods = ["update_computation"]
+            if cls is RestrictedConv2dGrowingModule:
+                methods += [
+                    "compute_s_update",
+                    "compute_m_update",
+                    "compute_covariance_loss_gradient_update",
+                    "compute_m_prev_update",
+                    "compute_cross_covariance_update",
+                    "update_covariance_loss_gradient",
+                ]
+            else:
+                methods += [
+                    "compute_m_prev_update",
+                    "compute_s_growth_update",
+                    "compute_cross_covariance_update",
+                ]
+            for method in methods:
+                with self.subTest(module=cls.__name__, method=method):
+                    with self.assertRaises(NotImplementedError):
+                        getattr(layer, method)(position_mask=self.mask)
+
+        plain = Conv2dGrowingModule(
+            in_channels=2, out_channels=3, kernel_size=3, device=global_device()
+        )
+        with self.subTest(module="Conv2dGrowingModule", method="update_computation"):
+            with self.assertRaises(NotImplementedError):
+                plain.update_computation(position_mask=self.mask)
+
+
+class TestKFACVariantNotSupportedConv(TorchTestCase):
+    def test_kfac_variant_not_supported(self) -> None:
+        """Conv2d modules refuse a K-FAC variant with NotImplementedError and keep
+        their plain statistics; set_kfac_variant(None) is accepted."""
+        for cls in (
+            Conv2dGrowingModule,
+            RestrictedConv2dGrowingModule,
+            FullConv2dGrowingModule,
+        ):
+            with self.subTest(module=cls.__name__):
+                layer = cls(
+                    in_channels=2, out_channels=3, kernel_size=3, device=global_device()
+                )
+                statistics = (layer.tensor_s, layer.covariance_loss_gradient)
+                with self.assertRaises(NotImplementedError):
+                    layer.set_kfac_variant(KFACVariant("reduce", "count_weighted"))
+                layer.set_kfac_variant(None)
+                self.assertIsNone(layer.kfac_variant)
+                self.assertIs(layer.tensor_s, statistics[0])
+                self.assertIs(layer.covariance_loss_gradient, statistics[1])
 
 
 if __name__ == "__main__":

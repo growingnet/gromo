@@ -14,9 +14,15 @@ from gromo.modules.linear_growing_module import (
     LinearGrowingModule,
     LinearMergeGrowingModule,
 )
-from gromo.utils.tensor_statistic import TensorStatistic
-from gromo.utils.tools import optimal_delta, sqrt_inverse_matrix_semi_positive
-from gromo.utils.utils import global_device
+from gromo.utils.kfac import KFACVariant
+from gromo.utils.shrinkage import ShrinkageOption, fixed_shrinkage
+from gromo.utils.tensor_statistic import KroneckerFactorStatistic, TensorStatistic
+from gromo.utils.tools import (
+    compute_optimal_added_parameters,
+    optimal_delta,
+    sqrt_inverse_matrix_semi_positive,
+)
+from gromo.utils.utils import global_device, set_device
 from tests.torch_unittest import (
     GrowableIdentity,
     SizedIdentity,
@@ -1520,9 +1526,9 @@ class TestLinearGrowingModule(TestLinearGrowingModuleBase):
         )
         spectra = layer_out.growth_spectra
         assert spectra is not None
-        self.assertEqual(
-            set(spectra.keys()), {"delta", "matrix_s", "matrix_e", "extension"}
-        )
+        # Presence only, so that adding a key later does not break this test
+        for key in ("delta", "matrix_s", "matrix_e", "extension", "shrinkage"):
+            self.assertIn(key, spectra)
         self.assertIsNotNone(spectra["delta"])
         self.assertIsNotNone(spectra["matrix_s"])
         self.assertIsNone(spectra["matrix_e"])  # use_fisher is False
@@ -2100,7 +2106,7 @@ class TestLinearGrowingModule(TestLinearGrowingModuleBase):
     def test_fisher_shrinkage_out_of_range_rejected(self):
         """Shrinkage intensity is a convex-combination weight: must be <= 1."""
         layer2 = self._fisher_two_layer_setup()
-        with self.assertRaises(AssertionError):
+        with self.assertRaises(ValueError):
             self._fisher_shrinkage_eigenvalues(layer2, fisher_shrinkage=1.5)
 
     def test_fisher_shrinkage_whitens_at_the_floor(self):
@@ -5533,6 +5539,944 @@ class TestLinearPruningValidation(TorchTestCase):
             layer.prune_layer_in(np.array([1.0, 2.0]))
         with self.assertRaises(TypeError):
             layer.prune_layer_out(np.array([1.0, 2.0]))
+
+
+class TestPositionMask(TorchTestCase):
+    """Tests of the optional position mask of the growth statistics.
+
+    A mask of shape ``input.shape[:-1]`` removes the masked positions from the
+    sums of the statistics, while the sample count stays the number of sequences.
+    """
+
+    N_SEQ = 4
+    MAX_LEN = 5
+    LENGTHS = (2, 5, 1, 4)
+
+    def _build(self, bias: bool) -> tuple[LinearGrowingModule, LinearGrowingModule]:
+        """Build a seeded pair of linear layers, first -> ReLU -> second.
+
+        Calling it twice gives two pairs with identical weights.
+        """
+        torch.manual_seed(0)
+        first = LinearGrowingModule(
+            3,
+            5,
+            use_bias=bias,
+            post_layer_function=torch.nn.ReLU(),
+            device=global_device(),
+            name="first",
+        )
+        second = LinearGrowingModule(
+            5,
+            2,
+            use_bias=bias,
+            previous_module=first,
+            device=global_device(),
+            name="second",
+        )
+        first.next_module = second
+        return first, second
+
+    def _padded_data(self):
+        """Return the unpadded sequences, the padded batch and its mask.
+
+        The padded positions of the batch hold random activations, not zeros.
+        """
+        torch.manual_seed(1)
+        seqs = [torch.randn(r, 3, device=global_device()) for r in self.LENGTHS]
+        x = torch.randn(self.N_SEQ, self.MAX_LEN, 3, device=global_device())
+        mask = torch.zeros(
+            self.N_SEQ, self.MAX_LEN, dtype=torch.bool, device=global_device()
+        )
+        for n, (s, r) in enumerate(zip(seqs, self.LENGTHS, strict=True)):
+            x[n, :r] = s
+            mask[n, :r] = True
+        return seqs, x, mask
+
+    @staticmethod
+    def _step(
+        first: LinearGrowingModule,
+        second: LinearGrowingModule,
+        x: torch.Tensor,
+        position_mask: torch.Tensor | None = None,
+    ) -> None:
+        """Forward, backward with the loss sum(out^2), then accumulate the statistics."""
+        out = second(first(x))
+        out.pow(2).sum().backward()
+        first.update_computation(position_mask=position_mask)
+        second.update_computation(position_mask=position_mask)
+
+    @staticmethod
+    def _statistics(first, second) -> dict:
+        """Return the statistics compared by the tests, keyed by name."""
+        return {
+            "second.tensor_s": second.tensor_s,
+            "second.tensor_m": second.tensor_m,
+            "second.covariance_loss_gradient": second.covariance_loss_gradient,
+            "second.tensor_m_prev": second.tensor_m_prev,
+            "second.cross_covariance": second.cross_covariance,
+            "second.tensor_s_growth": second.tensor_s_growth,
+            "first.tensor_s": first.tensor_s,
+            "first.tensor_m": first.tensor_m,
+            "first.covariance_loss_gradient": first.covariance_loss_gradient,
+        }
+
+    def _assert_same_statistics(self, pair_a, pair_b, n_samples: int) -> None:
+        """Check that both pairs have the same statistics, all counting n_samples."""
+        stats_a = self._statistics(*pair_a)
+        stats_b = self._statistics(*pair_b)
+        for name in stats_a:
+            with self.subTest(name=name):
+                self.assertEqual(stats_a[name].samples, n_samples)
+                self.assertEqual(stats_b[name].samples, n_samples)
+                self.assertAllClose(
+                    stats_a[name](), stats_b[name](), atol=1e-5, rtol=1e-5
+                )
+
+    @unittest_parametrize(({"bias": True}, {"bias": False}))
+    def test_padding_invariance(self, bias: bool):
+        """Padding invariance. Let the N sequences s_n have lengths R_n, padded to
+        R = max_n R_n with random activations. A linear layer acts position by
+        position, so the masked statistics over the padded batch, with the mask
+        m_{n,r} = 1 for r < R_n, equal the statistics over the unpadded sequences fed
+        one at a time without mask, with the count N in both cases:
+        sum_{n, r: m=1} x_{n,r} y_{n,r}^T / N = sum_n sum_r x_{n,r} y_{n,r}^T / N.
+        The loss sum(out^2) depends on the padded outputs, so their gradient is not
+        zero and the mask must remove them from the backward statistics too.
+        Checked on tensor_s, tensor_m, covariance_loss_gradient, tensor_m_prev,
+        cross_covariance and tensor_s_growth (second layer) and on the first layer.
+        A run without mask must differ, so the test is not trivially satisfied.
+        """
+        seqs, x, mask = self._padded_data()
+
+        first, second = self._build(bias)
+        first.init_computation()
+        second.init_computation()
+        self._step(first, second, x, mask)
+
+        first_r, second_r = self._build(bias)
+        first_r.init_computation()
+        second_r.init_computation()
+        for s in seqs:
+            self._step(first_r, second_r, s.unsqueeze(0))
+
+        self._assert_same_statistics((first, second), (first_r, second_r), self.N_SEQ)
+
+        # sanity check: without mask, the padded positions are summed
+        first_u, second_u = self._build(bias)
+        first_u.init_computation()
+        second_u.init_computation()
+        self._step(first_u, second_u, x)
+        self.assertFalse(
+            torch.allclose(second_u.tensor_s(), second_r.tensor_s(), atol=1e-5, rtol=1e-5)
+        )
+
+    def test_update_covariance_loss_gradient_mask(self):
+        """Masked E through update_covariance_loss_gradient. For a layer, with the
+        mask m, calling update_computation(update_covariance_loss_gradient=False, m)
+        followed by update_covariance_loss_gradient(m) must give the same statistics
+        as update_computation(m) on an identical layer: the masked
+        E = (1/N) sum_{n, r: m=1} dA_{n,r}^T dA_{n,r} is the same in both paths, and
+        the sample count is N.
+        """
+        _, x, mask = self._padded_data()
+
+        torch.manual_seed(0)
+        layer_a = LinearGrowingModule(3, 2, device=global_device())
+        layer_a.init_computation()
+        out = layer_a(x)
+        out.pow(2).sum().backward()
+        layer_a.update_computation(
+            update_covariance_loss_gradient=False, position_mask=mask
+        )
+        layer_a.update_covariance_loss_gradient(position_mask=mask)
+
+        torch.manual_seed(0)
+        layer_b = LinearGrowingModule(3, 2, device=global_device())
+        layer_b.init_computation()
+        out = layer_b(x)
+        out.pow(2).sum().backward()
+        layer_b.update_computation(position_mask=mask)
+
+        for name in ("tensor_s", "tensor_m", "covariance_loss_gradient"):
+            with self.subTest(name=name):
+                stat_a = getattr(layer_a, name)
+                stat_b = getattr(layer_b, name)
+                self.assertEqual(stat_a.samples, self.N_SEQ)
+                self.assertEqual(stat_b.samples, self.N_SEQ)
+                self.assertAllClose(stat_a(), stat_b(), atol=1e-5, rtol=1e-5)
+
+    @unittest_parametrize(({"bias": True}, {"bias": False}))
+    def test_all_ones_mask_matches_no_mask(self, bias: bool):
+        """All-ones mask. For an all-ones 0/1 int64 mask (as a Hugging Face
+        attention_mask), the masked sums are the full sums
+        sum_{n,r} 1 x_{n,r} y_{n,r}^T = sum_{n,r} x_{n,r} y_{n,r}^T, so every
+        statistic equals the one computed without mask, with the count N.
+        """
+        torch.manual_seed(1)
+        x = torch.randn(3, 4, 3, device=global_device())
+        mask = torch.ones(3, 4, dtype=torch.int64, device=global_device())
+
+        first, second = self._build(bias)
+        first.init_computation()
+        second.init_computation()
+        self._step(first, second, x)
+
+        first_m, second_m = self._build(bias)
+        first_m.init_computation()
+        second_m.init_computation()
+        self._step(first_m, second_m, x, mask)
+
+        self._assert_same_statistics((first, second), (first_m, second_m), 3)
+
+    @unittest_parametrize(({"bias": True}, {"bias": False}))
+    def test_2d_input_ignores_mask(self, bias: bool):
+        """2-D input ignores the mask. For an input x of shape (N, d), each sample
+        has a single position, so the mask is ignored: a mask of any shape, here
+        (N, 7), gives the same statistics as no mask, without raising an error.
+        """
+        torch.manual_seed(1)
+        x = torch.randn(6, 3, device=global_device())
+        mask = torch.rand(6, 7, device=global_device()) > 0.5
+
+        first, second = self._build(bias)
+        first.init_computation()
+        second.init_computation()
+        self._step(first, second, x)
+
+        first_m, second_m = self._build(bias)
+        first_m.init_computation()
+        second_m.init_computation()
+        self._step(first_m, second_m, x, mask)
+
+        self._assert_same_statistics((first, second), (first_m, second_m), 6)
+
+    def test_mask_with_merge_previous_module_raises(self):
+        """Merge previous module. Masks are not supported when the previous module
+        is a LinearMergeGrowingModule: compute_m_prev_update and
+        compute_cross_covariance_update raise NotImplementedError with a mask, while
+        with position_mask=None they still return an update of the expected shape,
+        (d_merge, d_out) for M_{-2} and (d_merge, d_merge) for P, with N samples.
+        """
+        in_features, merge_features, out_features, batch = 3, 4, 5, 6
+        merge = LinearMergeGrowingModule(
+            in_features=merge_features, name="merge", device=global_device()
+        )
+        layer = LinearGrowingModule(
+            in_features,
+            merge_features,
+            device=global_device(),
+            next_module=merge,
+            name="layer",
+        )
+        next_layer = LinearGrowingModule(
+            merge_features,
+            out_features,
+            device=global_device(),
+            previous_module=merge,
+            name="next_layer",
+        )
+        merge.set_previous_modules([layer])
+        merge.set_next_modules([next_layer])
+
+        layer.init_computation()
+        next_layer.init_computation()
+
+        x = torch.randn(batch, in_features, device=global_device())
+        out = next_layer(merge(layer(x)))
+        out.pow(2).sum().backward()
+
+        mask = torch.ones(batch, dtype=torch.bool, device=global_device())
+        with self.assertRaises(NotImplementedError):
+            next_layer.compute_m_prev_update(position_mask=mask)
+        with self.assertRaises(NotImplementedError):
+            next_layer.compute_cross_covariance_update(position_mask=mask)
+
+        m_prev, n_m_prev = next_layer.compute_m_prev_update()
+        self.assertEqual(tuple(m_prev.shape), (merge_features, out_features))
+        self.assertEqual(n_m_prev, batch)
+        cross, n_cross = next_layer.compute_cross_covariance_update()
+        self.assertEqual(tuple(cross.shape), (merge_features, merge_features))
+        self.assertEqual(n_cross, batch)
+
+
+class TestKFACVariant(TorchTestCase):
+    """Tests of the K-FAC variant of the statistics of LinearGrowingModule.
+
+    With the variant ``KFACVariant("reduce", "count_weighted")``, ``tensor_s`` and
+    ``covariance_loss_gradient`` are the K-FAC-reduce factors
+    A = sum_n u_n u_n^T / sum_n R_n^2 and B = (1/N) sum_n g_n g_n^T, where u_n and
+    g_n sum, over the R_n valid positions of sequence n, the input of the layer
+    (bias column included) and the gradient of the loss with respect to its
+    pre-activation. Everything is computed in float64.
+    """
+
+    LENGTHS = (2, 5, 1, 4)
+    MAX_LEN = 5
+    IN_FEATURES = 3
+    OUT_FEATURES = 2
+    VARIANT = KFACVariant("reduce", "count_weighted")
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.addCleanup(torch.set_default_dtype, torch.get_default_dtype())
+        torch.set_default_dtype(torch.float64)
+        self.device = global_device()
+
+    def _layer(
+        self, bias: bool, variant: KFACVariant | None = VARIANT
+    ) -> LinearGrowingModule:
+        """Seeded layer (same weights at every call) with the given variant."""
+        torch.manual_seed(0)
+        layer = LinearGrowingModule(
+            self.IN_FEATURES,
+            self.OUT_FEATURES,
+            use_bias=bias,
+            device=self.device,
+            name="layer",
+        )
+        layer.set_kfac_variant(variant)
+        return layer
+
+    def _padded_data(self) -> tuple[list[torch.Tensor], torch.Tensor, torch.Tensor]:
+        """Unpadded sequences, padded batch (random padding) and boolean mask."""
+        torch.manual_seed(1)
+        seqs = [
+            torch.randn(r, self.IN_FEATURES, device=self.device) for r in self.LENGTHS
+        ]
+        x = torch.randn(
+            len(self.LENGTHS), self.MAX_LEN, self.IN_FEATURES, device=self.device
+        )
+        mask = torch.zeros(
+            len(self.LENGTHS), self.MAX_LEN, dtype=torch.bool, device=self.device
+        )
+        for n, (seq, r) in enumerate(zip(seqs, self.LENGTHS, strict=True)):
+            x[n, :r] = seq
+            mask[n, :r] = True
+        return seqs, x, mask
+
+    @staticmethod
+    def _extend(x: torch.Tensor, bias: bool) -> torch.Tensor:
+        """Input with a column of ones appended when the layer has a bias."""
+        return torch.cat([x, torch.ones_like(x[..., :1])], dim=-1) if bias else x
+
+    @staticmethod
+    def _factors(
+        inputs: torch.Tensor, gradients: torch.Tensor, mask: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """A and B by hand, from u_n, g_n and R_n."""
+        valid = mask.unsqueeze(-1).to(inputs.dtype)
+        u = (inputs * valid).sum(dim=1)
+        g = (gradients * valid).sum(dim=1)
+        lengths = mask.sum(dim=1).to(inputs.dtype)
+        return u.T @ u / lengths.square().sum(), g.T @ g / mask.shape[0]
+
+    @staticmethod
+    def _step(
+        layer: LinearGrowingModule,
+        x: torch.Tensor,
+        mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Forward, backward of sum(out^2) over every position, then update."""
+        out = layer(x)
+        out.pow(2).sum().backward()
+        layer.update_computation(position_mask=mask)
+        return out.detach()
+
+    @unittest_parametrize(({"bias": True}, {"bias": False}))
+    def test_values(self, bias: bool):
+        """Values. After set_kfac_variant, init_computation, forward, backward of
+        sum(out^2) and update_computation(position_mask), tensor_s() and
+        covariance_loss_gradient() equal A and B computed by hand, with
+        g_{n,m} = 2 out_{n,m}. tensor_m() equals the one of an identical layer
+        without variant, while tensor_s() differs from its S. A is accumulated about
+        a shift, B is not (assume_centered)."""
+        _, x, mask = self._padded_data()
+        layer = self._layer(bias)
+        self.assertFalse(layer.tensor_s.assume_centered)
+        self.assertTrue(layer.covariance_loss_gradient.assume_centered)
+        layer.init_computation()
+        out = self._step(layer, x, mask)
+        a_ref, b_ref = self._factors(self._extend(x, bias), 2 * out, mask)
+        self.assertAllClose(layer.tensor_s(), a_ref, atol=1e-12, rtol=1e-12)
+        self.assertAllClose(
+            layer.covariance_loss_gradient(), b_ref, atol=1e-12, rtol=1e-12
+        )
+
+        plain = self._layer(bias, variant=None)
+        plain.init_computation()
+        self._step(plain, x, mask)
+        self.assertAllClose(layer.tensor_m(), plain.tensor_m(), atol=1e-12, rtol=1e-12)
+        self.assertFalse(torch.allclose(layer.tensor_s(), plain.tensor_s()))
+
+    @unittest_parametrize(({"bias": True}, {"bias": False}))
+    def test_padding_invariance(self, bias: bool):
+        """Padding invariance. A padded batch with random activations at the padded
+        positions and its mask gives the same factors (and M) as the unpadded
+        sequences fed one at a time without mask: u_n, g_n and R_n are the same in
+        both cases, and both count N sequences. The loss sum(out^2) gives a non-zero
+        gradient at the padded positions, so the mask must remove them from B."""
+        seqs, x, mask = self._padded_data()
+        padded = self._layer(bias)
+        padded.init_computation()
+        self._step(padded, x, mask)
+
+        reference = self._layer(bias)
+        reference.init_computation()
+        for seq in seqs:
+            self._step(reference, seq.unsqueeze(0))
+
+        for name in ("tensor_s", "covariance_loss_gradient", "tensor_m"):
+            with self.subTest(statistic=name):
+                statistic = getattr(padded, name)
+                statistic_ref = getattr(reference, name)
+                self.assertEqual(statistic.samples, len(self.LENGTHS))
+                self.assertEqual(statistic_ref.samples, len(self.LENGTHS))
+                self.assertAllClose(statistic(), statistic_ref(), atol=1e-12, rtol=1e-12)
+
+    def _kfac_curvature(
+        self,
+        layer: LinearGrowingModule,
+        x: torch.Tensor,
+        mask: torch.Tensor,
+        pool,
+        w_out: torch.Tensor,
+    ) -> torch.Tensor:
+        """kron(B, A) with B accumulated exactly for Lambda = I: one backward pass
+        per output coordinate c, of the loss sum_n f_n[c]."""
+        layer.init_computation()
+        outputs = pool(layer(x)) @ w_out.T  # f_n, of shape (N, C)
+        for c in range(w_out.shape[0]):
+            layer.clear_pre_activity_grad()
+            outputs[:, c].sum().backward(retain_graph=True)
+            if c == 0:
+                layer.update_computation(
+                    update_covariance_loss_gradient=False, position_mask=mask
+                )
+            layer.update_covariance_loss_gradient(
+                count_samples=(c == 0), position_mask=mask
+            )
+        self.assertEqual(layer.covariance_loss_gradient.samples, x.shape[0])
+        self.assertEqual(layer.tensor_s.samples, x.shape[0])
+        return torch.kron(layer.covariance_loss_gradient(), layer.tensor_s())
+
+    def _gauss_newton(
+        self,
+        layer: LinearGrowingModule,
+        x: torch.Tensor,
+        pool,
+        w_out: torch.Tensor,
+        bias: bool,
+    ) -> torch.Tensor:
+        """G = (1/N) sum_n J_n^T J_n, with J_n the Jacobian of f_n with respect to
+        W~ = [W | b] flattened row by row, computed with autograd."""
+        weight = layer.weight.detach()
+        if bias:
+            weight = torch.cat([weight, layer.bias.detach().unsqueeze(1)], dim=1)
+        inputs = self._extend(x, bias)
+
+        def outputs(flat: torch.Tensor) -> torch.Tensor:
+            return pool(inputs @ flat.view_as(weight).T) @ w_out.T
+
+        jacobian = torch.autograd.functional.jacobian(outputs, weight.flatten())
+        return torch.einsum("ncp,ncq->pq", jacobian, jacobian) / x.shape[0]
+
+    @unittest_parametrize(({"bias": True}, {"bias": False}))
+    def test_deep_linear_exactness(self, bias: bool):
+        """Exactness for deep linear networks. Model: the layer s = W~ a (identity
+        post-layer function), the sum pooling z_n = sum_m s_{n,m} over the valid
+        positions, and a fixed linear map f_n = W_> z_n to C = 3 outputs, with
+        variable lengths R_n and random padding. Then f_n = W_> W~ u_n, so
+        J_n = W_> ⊗ u_n^T and G = (W_>^T W_>) ⊗ (1/N) sum_n u_n u_n^T. With
+        Lambda = I, g_n^c = R_n W_>[c]^T, so
+        B = (1/N) sum_n R_n^2 W_>^T W_> and A = sum_n u_n u_n^T / sum_n R_n^2,
+        hence kron(B, A) = G exactly.
+
+        Control: with the mean pooling z_n = (1/R_n) sum_m s_{n,m}, kron(B, A)
+        weights the means ā_n by R_n^2 while G weights them equally, so the two
+        differ when the R_n vary (relative error above 1e-3): the test detects a
+        wrong placement of R_n.
+        """
+        _, x, mask = self._padded_data()
+        torch.manual_seed(2)
+        w_out = torch.randn(3, self.OUT_FEATURES, device=self.device)
+        lengths = mask.sum(dim=1, keepdim=True).to(x.dtype)
+
+        def sum_pool(s: torch.Tensor) -> torch.Tensor:
+            return (s * mask.unsqueeze(-1)).sum(dim=1)
+
+        def mean_pool(s: torch.Tensor) -> torch.Tensor:
+            return sum_pool(s) / lengths
+
+        for name, pool in (("sum", sum_pool), ("mean", mean_pool)):
+            with self.subTest(pooling=name):
+                layer = self._layer(bias)
+                kron = self._kfac_curvature(layer, x, mask, pool, w_out)
+                gauss_newton = self._gauss_newton(layer, x, pool, w_out, bias)
+                relative_error = (kron - gauss_newton).norm() / gauss_newton.norm()
+                if name == "sum":
+                    self.assertAllClose(kron, gauss_newton, atol=1e-12, rtol=1e-10)
+                else:
+                    self.assertGreater(relative_error.item(), 1e-3)
+
+    @unittest_parametrize(({"bias": True}, {"bias": False}))
+    def test_set_variant_to_none(self, bias: bool):
+        """set_kfac_variant(None) gives back plain statistics, of the shape and
+        name of those built in __init__, which accumulate S and E bit for bit as a
+        layer that never had a variant. Setting the same variant again keeps the
+        statistics; setting a variant discards the accumulated values."""
+        _, x, mask = self._padded_data()
+        layer = self._layer(bias)
+        statistic = layer.tensor_s
+        layer.set_kfac_variant(KFACVariant("reduce", "count_weighted"))
+        self.assertIs(layer.tensor_s, statistic)
+
+        layer.set_kfac_variant(None)
+        plain = self._layer(bias, variant=None)
+        self.assertIsNone(layer.kfac_variant)
+        size = self.IN_FEATURES + bias
+        for name in ("tensor_s", "covariance_loss_gradient"):
+            with self.subTest(statistic=name):
+                self.assertIs(type(getattr(layer, name)), TensorStatistic)
+                self.assertEqual(getattr(layer, name).name, getattr(plain, name).name)
+        self.assertEqual(layer.tensor_s._shape, (size, size))
+
+        for module in (layer, plain):
+            module.init_computation()
+            self._step(module, x, mask)
+        for name in ("tensor_s", "covariance_loss_gradient"):
+            with self.subTest(statistic=name):
+                self.assertTrue(
+                    torch.equal(getattr(layer, name)(), getattr(plain, name)())
+                )
+
+        layer.set_kfac_variant(self.VARIANT)
+        with self.assertRaises(ValueError):
+            layer.tensor_s()
+
+    @unittest_parametrize(({"bias": True}, {"bias": False}))
+    def test_extension_and_pruning_keep_variant(self, bias: bool):
+        """layer_in_extension and prune_layer_in rebuild tensor_s with the variant,
+        the name and the device of the module: after the change, A has the new
+        size and equals the formula. Without variant, they rebuild the plain S with
+        the new shape and the device of the module. The global device is set to
+        "meta" so that a statistic built on the global device would be detected."""
+        self.addCleanup(set_device, global_device())
+        set_device("meta")
+        cpu = torch.device("cpu")
+        changes = {
+            "extension": (
+                lambda layer: layer.layer_in_extension(
+                    torch.randn(self.OUT_FEATURES, 2, device=cpu)
+                ),
+                self.IN_FEATURES + 2,
+            ),
+            "pruning": (lambda layer: layer.prune_layer_in([1]), self.IN_FEATURES - 1),
+        }
+        for change, (apply_change, in_features) in changes.items():
+            for variant in (self.VARIANT, None):
+                with self.subTest(change=change, variant=variant):
+                    torch.manual_seed(0)
+                    layer = LinearGrowingModule(
+                        self.IN_FEATURES,
+                        self.OUT_FEATURES,
+                        use_bias=bias,
+                        device=cpu,
+                        name="layer",
+                    )
+                    layer.set_kfac_variant(variant)
+                    name = layer.tensor_s.name
+                    apply_change(layer)
+                    self.assertEqual(layer.kfac_variant, variant)
+                    self.assertEqual(layer.tensor_s.device, cpu)
+                    self.assertEqual(layer.tensor_s.name, name)
+                    if variant is None:
+                        self.assertIs(type(layer.tensor_s), TensorStatistic)
+                        size = in_features + bias
+                        self.assertEqual(layer.tensor_s._shape, (size, size))
+                        continue
+                    self.assertIsInstance(layer.tensor_s, KroneckerFactorStatistic)
+                    layer.init_computation()
+                    x = torch.randn(4, 5, in_features, device=cpu)
+                    mask = torch.rand(4, 5, device=cpu) > 0.3
+                    out = self._step(layer, x, mask)
+                    a_ref, _ = self._factors(self._extend(x, bias), 2 * out, mask)
+                    self.assertShapeEqual(
+                        layer.tensor_s(), (in_features + bias, in_features + bias)
+                    )
+                    self.assertAllClose(layer.tensor_s(), a_ref, atol=1e-12, rtol=1e-12)
+
+    def test_deepcopy(self):
+        """copy.deepcopy binds the positions functions of the factors to the copy:
+        fed different batches, the copy and the original each give the factors of
+        their own stored tensors."""
+        _, x, mask = self._padded_data()
+        layer = self._layer(bias=True)
+        layer.init_computation()
+        clone = deepcopy(layer)
+        x_clone = torch.randn_like(x)
+        for module, batch in ((layer, x), (clone, x_clone)):
+            with self.subTest(module="clone" if module is clone else "original"):
+                out = self._step(module, batch, mask)
+                a_ref, b_ref = self._factors(self._extend(batch, True), 2 * out, mask)
+                self.assertAllClose(module.tensor_s(), a_ref, atol=1e-12, rtol=1e-12)
+                self.assertAllClose(
+                    module.covariance_loss_gradient(), b_ref, atol=1e-12, rtol=1e-12
+                )
+
+    @unittest_parametrize(({"bias": True}, {"bias": False}))
+    def test_growth_computations(self, bias: bool):
+        """Execution test: with a variant on two consecutive layers,
+        compute_optimal_delta (with and without the Fisher) and
+        compute_optimal_updates run on the factors and give finite updates."""
+        _, x, mask = self._padded_data()
+        torch.manual_seed(0)
+        first = LinearGrowingModule(
+            self.IN_FEATURES,
+            5,
+            use_bias=bias,
+            post_layer_function=torch.nn.ReLU(),
+            device=self.device,
+            name="first",
+        )
+        second = LinearGrowingModule(
+            5,
+            self.OUT_FEATURES,
+            use_bias=bias,
+            previous_module=first,
+            device=self.device,
+            name="second",
+        )
+        first.next_module = second
+        for module in (first, second):
+            module.set_kfac_variant(self.VARIANT)
+            module.init_computation()
+        out = second(first(x))
+        (out * mask.unsqueeze(-1)).sum(dim=1).pow(2).sum().backward()
+        for module in (first, second):
+            module.update_computation(position_mask=mask)
+
+        for use_fisher in (False, True):
+            with self.subTest(use_fisher=use_fisher):
+                delta_weight, _, decrease = second.compute_optimal_delta(
+                    use_fisher=use_fisher, dtype=torch.float64
+                )
+                self.assertShapeEqual(delta_weight, (self.OUT_FEATURES, 5))
+                self.assertTrue(torch.isfinite(delta_weight).all())
+                self.assertTrue(torch.isfinite(torch.as_tensor(decrease)).all())
+                second.compute_optimal_updates(use_fisher=use_fisher, dtype=torch.float64)
+                self.assertIsNotNone(second.extended_input_layer)
+                self.assertIsNotNone(first.extended_output_layer)
+                self.assertIsInstance(second.eigenvalues_extension, torch.Tensor)
+                second.delete_update()
+
+    def test_after_merge_module_not_supported(self):
+        """A layer whose previous module is a merge module, which owns tensor_s,
+        refuses a variant with NotImplementedError; None is accepted."""
+        merge = LinearMergeGrowingModule(in_features=4, device=self.device)
+        layer = LinearGrowingModule(4, 2, previous_module=merge, device=self.device)
+        merge.set_next_modules([layer])
+        with self.assertRaises(NotImplementedError):
+            layer.set_kfac_variant(self.VARIANT)
+        layer.set_kfac_variant(None)
+        self.assertIsNone(layer.kfac_variant)
+
+
+class TestFactorShrinkage(TorchTestCase):
+    """Shrinkage of S (``covariance_shrinkage``) and E (``fisher_shrinkage``) in the
+    growth computations.
+
+    Two consecutive layers, ``first`` (3 -> 5, ReLU) and ``second`` (5 -> 2), with
+    the K-FAC variant on both: ``second.tensor_s`` is the A of the delta, and
+    ``first.tensor_s``, which is ``second.tensor_s_growth``, the A of the growth.
+    The statistics are accumulated on padded sequences with a mask, for the loss
+    of the outputs summed over the valid positions. Everything is in float64.
+
+    A shrunk matrix, with a fixed intensity c (`fixed_shrinkage`) or with the
+    Ledoit-Wolf estimate of its statistic, is whitened at the numerical floor only:
+    threshold 0.0 and no worst-case term.
+    """
+
+    LENGTHS = (2, 5, 1, 4, 3, 6, 2, 5, 4, 1, 3, 6)
+    MAX_LEN = 6
+    VARIANT = KFACVariant("reduce", "count_weighted")
+    CASES: tuple[tuple[ShrinkageOption, ShrinkageOption], ...] = (
+        (0.0, 0.0),
+        (0.3, 0.2),
+        ("ledoit_wolf", "ledoit_wolf"),
+        ("ledoit_wolf", 0.0),
+        (0.0, "ledoit_wolf"),
+        (0.3, "ledoit_wolf"),
+    )
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.addCleanup(torch.set_default_dtype, torch.get_default_dtype())
+        torch.set_default_dtype(torch.float64)
+        self.device = global_device()
+
+    def _layers(
+        self, variant: KFACVariant | None = VARIANT
+    ) -> tuple[LinearGrowingModule, LinearGrowingModule]:
+        """The two layers, with their statistics accumulated on one padded batch."""
+        torch.manual_seed(0)
+        first = LinearGrowingModule(
+            3,
+            5,
+            post_layer_function=torch.nn.ReLU(),
+            device=self.device,
+            name="first",
+        )
+        second = LinearGrowingModule(
+            5, 2, previous_module=first, device=self.device, name="second"
+        )
+        first.next_module = second
+        for module in (first, second):
+            module.set_kfac_variant(variant)
+            module.init_computation()
+        scales = torch.tensor([0.2, 1.0, 3.0], device=self.device)
+        x = 1.0 + scales * torch.randn(
+            len(self.LENGTHS), self.MAX_LEN, 3, device=self.device
+        )
+        mask = (
+            torch.arange(self.MAX_LEN, device=self.device)[None, :]
+            < torch.tensor(self.LENGTHS, device=self.device)[:, None]
+        )
+        out = second(first(x))
+        (out * mask.unsqueeze(-1)).sum(dim=1).pow(2).sum().backward()
+        for module in (first, second):
+            module.update_computation(position_mask=mask)
+        return first, second
+
+    @staticmethod
+    def _shrunk(
+        statistic: TensorStatistic, shrinkage: ShrinkageOption
+    ) -> tuple[torch.Tensor, bool]:
+        """The matrix of the statistic shrunk as asked, and whether it is shrunk."""
+        if shrinkage == "ledoit_wolf":
+            return statistic.estimate("ledoit_wolf"), True
+        if shrinkage == 0:
+            return statistic(), False
+        return fixed_shrinkage(statistic(), shrinkage), True  # type: ignore[arg-type]
+
+    def test_delta(self):
+        """With covariance_shrinkage, delta_raw is `optimal_delta` applied to the
+        shrunk S, fixed_shrinkage(S, c) or the Ledoit-Wolf estimate of
+        ``tensor_s``, and to M; it differs from the delta without shrinkage."""
+        _, second = self._layers()
+        plain, _ = optimal_delta(second.tensor_s(), second.tensor_m(), torch.float64)
+        for shrinkage in (0.3, "ledoit_wolf"):
+            with self.subTest(shrinkage=shrinkage):
+                second.compute_optimal_delta(
+                    covariance_shrinkage=shrinkage, dtype=torch.float64
+                )
+                matrix_s, _ = self._shrunk(second.tensor_s, shrinkage)
+                expected, _ = optimal_delta(
+                    matrix_s, second.tensor_m(), dtype=torch.float64
+                )
+                assert second.delta_raw is not None
+                self.assertAllClose(second.delta_raw, expected, atol=1e-12, rtol=1e-10)
+                self.assertFalse(torch.allclose(second.delta_raw, plain))
+
+    def test_growth(self):
+        """With covariance_shrinkage and fisher_shrinkage (fixed or Ledoit-Wolf,
+        use_fisher=True), alpha, omega and the eigenvalues equal
+        `compute_optimal_added_parameters` called on the shrunk S and E, with the
+        same N (tensor_n after the call), source dtype and statistical threshold,
+        and, for each shrunk matrix, the threshold 0.0 without worst-case term."""
+        _, second = self._layers()
+        for covariance_shrinkage, fisher_shrinkage in self.CASES:
+            with self.subTest(covariance=covariance_shrinkage, fisher=fisher_shrinkage):
+                alpha_weight, alpha_bias = second.compute_optimal_updates(
+                    dtype=torch.float64,
+                    use_fisher=True,
+                    covariance_shrinkage=covariance_shrinkage,
+                    fisher_shrinkage=fisher_shrinkage,
+                )
+                matrix_s, s_shrunk = self._shrunk(
+                    second.tensor_s_growth, covariance_shrinkage
+                )
+                matrix_e, e_shrunk = self._shrunk(
+                    second.covariance_loss_gradient, fisher_shrinkage
+                )
+                alpha, omega, eigenvalues = compute_optimal_added_parameters(
+                    matrix_s=matrix_s,
+                    matrix_n=second.tensor_n,
+                    numerical_threshold=0.0 if s_shrunk else None,
+                    statistical_threshold=1e-3,
+                    matrix_covariance_loss_gradient=matrix_e,
+                    e_numerical_threshold=0.0 if e_shrunk else None,
+                    source_dtype=torch.float64,
+                    worst_case_numerical_floor=not s_shrunk,
+                    e_worst_case_numerical_floor=not e_shrunk,
+                )
+                assert second.eigenvalues_extension is not None
+                assert second.extended_input_layer is not None
+                assert alpha_weight is not None and alpha_bias is not None
+                self.assertAllClose(
+                    second.eigenvalues_extension, eigenvalues, atol=1e-12, rtol=1e-10
+                )
+                self.assertAllClose(alpha_weight, alpha[:, :-1], atol=1e-12, rtol=1e-8)
+                self.assertAllClose(alpha_bias, alpha[:, -1], atol=1e-12, rtol=1e-8)
+                self.assertAllClose(
+                    second.extended_input_layer.weight, omega, atol=1e-12, rtol=1e-8
+                )
+
+    def test_thresholds(self):
+        """A shrunk S ignores numerical_threshold: with the median eigenvalue of S
+        as threshold, the whitening of S keeps fewer than d eigenvalues without
+        shrinkage, and all d with a fixed covariance_shrinkage."""
+        _, second = self._layers()
+        threshold = float(torch.linalg.eigvalsh(second.tensor_s_growth()).median())
+        for shrinkage in (0.0, 0.3):
+            with self.subTest(shrinkage=shrinkage):
+                second.compute_optimal_updates(
+                    numerical_threshold=threshold,
+                    covariance_shrinkage=shrinkage,
+                    collect_spectra=True,
+                    dtype=torch.float64,
+                )
+                assert second.growth_spectra is not None
+                spectrum = second.growth_spectra["matrix_s"]
+                if shrinkage == 0:
+                    self.assertLess(spectrum["kept"], spectrum["total"])
+                else:
+                    self.assertEqual(spectrum["kept"], spectrum["total"])
+                    self.assertEqual(spectrum["numerical_floor_terms"]["worst_case"], 0)
+
+    def test_only_s_shrunk_keeps_e_settings(self):
+        """When only S is shrunk, E keeps the user's threshold and worst-case term:
+        with the median eigenvalue of E as threshold, its whitening keeps fewer
+        eigenvalues than it has."""
+        _, second = self._layers()
+        threshold = float(
+            torch.linalg.eigvalsh(second.covariance_loss_gradient()).median()
+        )
+        second.compute_optimal_updates(
+            numerical_threshold=threshold,
+            use_fisher=True,
+            covariance_shrinkage=0.3,
+            collect_spectra=True,
+            dtype=torch.float64,
+        )
+        assert second.growth_spectra is not None
+        spectrum = second.growth_spectra["matrix_e"]
+        self.assertLess(spectrum["kept"], spectrum["total"])
+        self.assertGreater(spectrum["numerical_floor_terms"]["worst_case"], 0)
+
+    def test_logging(self):
+        """growth_spectra["shrinkage"] holds, for S and E, None when the matrix is not
+        shrunk or not used, the intensity of a fixed shrinkage, and the scalars of
+        the Ledoit-Wolf estimate stored by the statistic."""
+        first, second = self._layers()
+
+        def ledoit_wolf_record(statistic: TensorStatistic) -> dict:
+            assert isinstance(statistic, KroneckerFactorStatistic)
+            estimate = statistic.last_ledoit_wolf
+            assert estimate is not None
+            return {
+                "method": "ledoit_wolf",
+                "intensity": estimate.intensity,
+                "mean_eigenvalue": estimate.mean_eigenvalue,
+                "beta2": estimate.beta2,
+                "delta2": estimate.delta2,
+                "effective_samples": estimate.effective_samples,
+            }
+
+        for kwargs, expected in (
+            ({"use_fisher": True}, lambda: {"matrix_s": None, "matrix_e": None}),
+            (
+                {
+                    "use_fisher": True,
+                    "covariance_shrinkage": 0.3,
+                    "fisher_shrinkage": "ledoit_wolf",
+                },
+                lambda: {
+                    "matrix_s": {"method": "fixed", "intensity": 0.3},
+                    "matrix_e": ledoit_wolf_record(second.covariance_loss_gradient),
+                },
+            ),
+            (
+                {
+                    "use_fisher": True,
+                    "covariance_shrinkage": "ledoit_wolf",
+                    "fisher_shrinkage": 0.2,
+                },
+                lambda: {
+                    "matrix_s": ledoit_wolf_record(first.tensor_s),
+                    "matrix_e": {"method": "fixed", "intensity": 0.2},
+                },
+            ),
+            (
+                {
+                    "use_covariance": False,
+                    "covariance_shrinkage": "ledoit_wolf",
+                    "fisher_shrinkage": "ledoit_wolf",
+                },
+                lambda: {"matrix_s": None, "matrix_e": None},
+            ),
+        ):
+            with self.subTest(**kwargs):
+                second.compute_optimal_updates(
+                    collect_spectra=True, dtype=torch.float64, **kwargs
+                )
+                assert second.growth_spectra is not None
+                self.assertEqual(second.growth_spectra["shrinkage"], expected())
+
+    def test_no_effect_where_not_used(self):
+        """covariance_shrinkage has no effect when S is used neither in the delta
+        nor in the growth, and fisher_shrinkage none without use_fisher: the
+        eigenvalues are unchanged, even with "ledoit_wolf" on plain statistics."""
+        _, second = self._layers(variant=None)
+        options = {
+            "compute_delta": False,
+            "use_projection": False,
+            "use_covariance": False,
+            "dtype": torch.float64,
+        }
+        second.compute_optimal_updates(**options)
+        assert second.eigenvalues_extension is not None
+        expected = second.eigenvalues_extension.clone()
+        second.compute_optimal_updates(
+            covariance_shrinkage="ledoit_wolf", fisher_shrinkage="ledoit_wolf", **options
+        )
+        self.assertTrue(torch.equal(second.eigenvalues_extension, expected))
+
+    def test_ledoit_wolf_without_variant(self):
+        """Without K-FAC variant, "ledoit_wolf" raises ValueError, for S and for E,
+        in the delta and in the growth."""
+        _, second = self._layers(variant=None)
+        for kwargs in (
+            {"covariance_shrinkage": "ledoit_wolf"},
+            {"use_fisher": True, "fisher_shrinkage": "ledoit_wolf"},
+        ):
+            for compute_delta in (True, False):
+                with self.subTest(compute_delta=compute_delta, **kwargs):
+                    with self.assertRaisesRegex(ValueError, "K-FAC variant"):
+                        second.compute_optimal_updates(
+                            compute_delta=compute_delta, use_projection=False, **kwargs
+                        )
+
+    def test_invalid_values(self):
+        """A negative fisher_shrinkage, silently ignored before, raises ValueError,
+        even without use_fisher; so do a covariance_shrinkage above 1 and an
+        unknown string, in the delta and in the growth."""
+        _, second = self._layers()
+        for kwargs in (
+            {"fisher_shrinkage": -0.1},
+            {"use_fisher": True, "fisher_shrinkage": -0.1},
+            {"covariance_shrinkage": 1.5},
+            {"covariance_shrinkage": "unknown"},
+        ):
+            with self.subTest(**kwargs):
+                with self.assertRaises(ValueError):
+                    second.compute_optimal_delta(**kwargs)  # type: ignore[arg-type]
+                with self.assertRaises(ValueError):
+                    second.compute_optimal_updates(
+                        compute_delta=False,
+                        use_projection=False,
+                        **kwargs,  # type: ignore[arg-type]
+                    )
 
 
 if __name__ == "__main__":
