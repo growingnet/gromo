@@ -26,8 +26,8 @@
   </noscript>
   
   <!-- Loaded before other Sphinx assets -->
-  <link href="_static/styles/theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
-<link href="_static/styles/pydata-sphinx-theme.css?digest=75c7c72ae941e8b558d8" rel="stylesheet" />
+  <link href="_static/styles/theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
+<link href="_static/styles/pydata-sphinx-theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
 
     <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
     <link rel="stylesheet" type="text/css" href="_static/copybutton.css?v=76b2166b" />
@@ -39,10 +39,10 @@
     <link rel="stylesheet" type="text/css" href="_static/css/custom.css?v=7c1988a6" />
   
   <!-- So that users can add custom icons -->
-  <script defer src="_static/scripts/fontawesome.js?digest=75c7c72ae941e8b558d8"></script>
+  <script defer src="_static/scripts/fontawesome.js?digest=635c5482e65e7b04ff08"></script>
   <!-- Pre-loaded scripts that we'll load fully later -->
-  <link rel="preload" as="script" href="_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8" />
-<link rel="preload" as="script" href="_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8" />
+  <link rel="preload" as="script" href="_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
+<link rel="preload" as="script" href="_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
 
     <script src="_static/jquery.js?v=5d32c60e"></script>
     <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
@@ -417,6 +417,9 @@
 </section>
 <section id="bugs">
 <h3>Bugs<a class="headerlink" href="#bugs" title="Link to this heading">#</a></h3>
+<ul class="simple">
+<li><p>Fix the statistics of a convolution after a growth step, which made the layer-by-layer growth of a VGG with biases and no normalization fail at its second step: <code class="docutils literal notranslate"><span class="pre">Conv2dGrowingModule.layer_in_extension</span></code> sized <code class="docutils literal notranslate"><span class="pre">tensor_s</span></code> and <code class="docutils literal notranslate"><span class="pre">tensor_m</span></code> with <code class="docutils literal notranslate"><span class="pre">(in_channels</span> <span class="pre">+</span> <span class="pre">1)</span> <span class="pre">*</span> <span class="pre">kh</span> <span class="pre">*</span> <span class="pre">kw</span></code> rows instead of <code class="docutils literal notranslate"><span class="pre">in_channels</span> <span class="pre">*</span> <span class="pre">kh</span> <span class="pre">*</span> <span class="pre">kw</span> <span class="pre">+</span> <span class="pre">1</span></code> when the layer has a bias; <code class="docutils literal notranslate"><span class="pre">Conv2dGrowingModule.layer_out_extension</span></code> sized <code class="docutils literal notranslate"><span class="pre">tensor_m</span></code> with <code class="docutils literal notranslate"><span class="pre">in_channels</span> <span class="pre">+</span> <span class="pre">use_bias</span></code> rows, without the <code class="docutils literal notranslate"><span class="pre">kh</span> <span class="pre">*</span> <span class="pre">kw</span></code> factor; and <code class="docutils literal notranslate"><span class="pre">RestrictedConv2dGrowingModule</span></code> did not rebuild its cached bordering weight after an input extension of the previous module. The new statistics are also created on the module’s device (<a class="reference external" href="https://github.com/growingnet/gromo/issues/323">#323</a> by Sébastien Velut).</p></li>
+</ul>
 </section>
 <section id="api-changes">
 <h3>API changes<a class="headerlink" href="#api-changes" title="Link to this heading">#</a></h3>
@@ -675,8 +678,8 @@
   </div>
   
   <!-- Scripts loaded after <body> so the DOM is not blocked -->
-  <script defer src="_static/scripts/bootstrap.js?digest=75c7c72ae941e8b558d8"></script>
-<script defer src="_static/scripts/pydata-sphinx-theme.js?digest=75c7c72ae941e8b558d8"></script>
+  <script defer src="_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08"></script>
+<script defer src="_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08"></script>
 
   <footer class="bd-footer">
 <div class="bd-footer__inner bd-page-width">
@@ -702,7 +705,7 @@
         <div class="footer-item">
 <p class="theme-version">
   <!-- # L10n: Setting the PST URL as an argument as this does not need to be localized -->
-  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.24.0.
+  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.25.0.
 </p></div>
       
     </div>
