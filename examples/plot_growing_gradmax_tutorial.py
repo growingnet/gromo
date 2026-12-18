@@ -1,72 +1,164 @@
 r"""
 GradMax tutorial
-=========================
+================
 
-This example shows how to use GroMo's boolean-flag API to reproduce the
-GradMax-style growth path described in the GradMax paper.
+This tutorial shows how to perform a GradMax [1]_ growth step with GroMo. It
+assumes that you know the :ref:`GrowingContainer tutorial
+<sphx_glr_auto_examples_plot_growing_container_tutorial.py>`: we reuse its data
+and replace its growth function ``grow``.
 
-The core configuration is:
+GradMax
+-------
 
-- ``compute_delta=False``: skip the natural-gradient delta update
-- ``use_covariance=False``: do not precondition with ``S``
-- ``alpha_zero=True``: keep the incoming weights of newly added neurons at zero
-- ``use_projection=False``: use the raw gradient signal instead of the projected one
+Consider a hidden layer between the weights :math:`W_\ell` and
+:math:`W_{\ell+1}`:
 
-To remind the reader, the different steps of a growth loop are:
+.. math::
 
-1. train a small network,
-2. gather growth statistics,
-3. compute a GradMax update,
-4. perform the gradmax normalization,
-5. apply the growth.
+    h_\ell = \sigma(W_\ell h_{\ell-1}), \qquad z_{\ell+1} = W_{\ell+1} h_\ell,
 
-Because GradMax keeps the incoming weights of the new neurons at zero, the
-proposal is function-preserving at insertion time. In this example the line
-search is therefore not necessary.
+where biases are included by appending a constant 1 to :math:`h_{\ell-1}`.
+Adding :math:`k` neurons to this layer appends :math:`k` rows :math:`\alpha` to
+:math:`W_\ell` (the fan-in weights of the new neurons) and :math:`k` columns
+:math:`\omega` to :math:`W_{\ell+1}` (their fan-out weights). GradMax chooses
+them in three steps:
+
+1. :math:`\alpha = 0`. As :math:`\sigma(0) = 0`, the new neurons output zero:
+   the function of the network is unchanged.
+2. :math:`\omega` maximizes the norm of the gradient of the loss :math:`L` with
+   respect to :math:`\alpha`, so that the next gradient steps train the new
+   neurons fast. At :math:`\alpha = 0`, this gradient is
+   :math:`\nabla_\alpha L = \sigma'(0)\, \omega^\top M` with
+   :math:`M = \mathbb{E}\left[\nabla_{z_{\ell+1}} L \; h_{\ell-1}^\top\right]`,
+   and
+
+   .. math::
+
+       \max_{\omega^\top \omega = I_k} \|\omega^\top M\|_F
+
+   is reached at :math:`\omega = (u_1, \dots, u_k)`, the top :math:`k` left
+   singular vectors of :math:`M`.
+3. Each column of :math:`\omega` is rescaled to norm :math:`c`, the mean norm
+   of the fan-out weights of the existing neurons times a scale :math:`s` (the
+   paper uses :math:`s = 0.5`).
+
+The activation function must satisfy :math:`\sigma(0) = 0` (step 1) and
+:math:`\sigma'(0) \neq 0`, otherwise :math:`\nabla_\alpha L = 0` and the new
+neurons never train. We use GELU (:math:`\sigma'(0) = 1/2`). ReLU does not
+work, as PyTorch sets :math:`\mathrm{ReLU}'(0) = 0`.
+
+GradMax in GroMo
+----------------
+
+GradMax corresponds to the following options of ``compute_optimal_updates``,
+whose default values are close to the TINY method [2]_:
+
+- ``alpha_zero=True``: :math:`\alpha = 0` (step 1);
+- ``use_projection=False``: decompose :math:`M` itself, not the part of
+  :math:`M` that the best update of the existing weights :math:`W_{\ell+1}`
+  does not already provide;
+- ``use_covariance=False``: decompose :math:`M`, not :math:`M S^{-1/2}` with
+  :math:`S = \mathbb{E}[h_{\ell-1} h_{\ell-1}^\top]`, i.e. measure
+  :math:`\nabla_\alpha L` with the Euclidean norm rather than with a norm
+  weighted by :math:`S^{-1}`;
+- ``compute_delta=False``: do not update the existing weights;
+- ``ignore_singular_values=True``: do not multiply :math:`u_i` by
+  :math:`\sqrt{\sigma_i}`. Step 3 sets the norm of :math:`\omega` anyway; this
+  option only changes GroMo's estimate of the loss decrease.
+
+Step 3 is ``normalize_optimal_updates`` with
+``normalization_type="gradmax_normalization"``.
+
+Finally, unlike in the GrowingContainer tutorial, there is no line search on the
+scaling factor: as :math:`\alpha = 0`, the loss does not depend on it.
+
+.. [1] Evci, U., van Merriënboer, B., Unterthiner, T., Vladymyrov, M., and
+   Pedregosa, F. (2022). GradMax: Growing Neural Networks using Gradient
+   Information. International Conference on Learning Representations.
+.. [2] Verbockhaven, M., Rudkiewicz, T., Chevallier, S., and Charpiat, G.
+   (2024). Growing tiny networks: Spotting expressivity bottlenecks and fixing
+   them optimally. Transactions on Machine Learning Research.
 """
 
 import matplotlib.pyplot as plt
 import torch
+import torch.utils.data
 from helpers.synthetic_data import MultiSinDataloader
 
 from gromo.containers.growing_mlp import GrowingMLP
-from gromo.utils.training_utils import (
-    compute_statistics,
-    evaluate_model,
-    gradient_descent,
-)
+from gromo.modules.growing_module import GrowingModule
+from gromo.modules.linear_growing_module import LinearGrowingModule
+from gromo.utils.training_utils import compute_statistics
 from gromo.utils.utils import global_device
 
 
+device = global_device()
+_ = torch.manual_seed(0)
+
 ###############################################################################
-# Step 2: Helper Functions
-# -------------------------
+# Data and model
+# --------------
 #
-# We need three key operations to work with our growing network:
-#
-# 1. Counting parameters: A simple utility to count the number of trainable parameters in the model.
-# 2. **Growth**: The core GroMo logic — we use ``compute_statistics`` to
-#    accumulate gradient information
-# 3. Plotting: Visualizing the evolution of loss and parameter count across training.
+# The data are those of the GrowingContainer tutorial. The model has a single
+# hidden layer of 2 neurons, the one we grow, with a GELU activation.
+
+in_features = 10
+out_features = 3
+
+train_loader = MultiSinDataloader(
+    nb_sample=10,
+    batch_size=1_000,
+    in_features=in_features,
+    out_features=out_features,
+    seed=0,
+    device=device,
+)
+
+model = GrowingMLP(
+    in_features=in_features,
+    out_features=out_features,
+    hidden_size=2,
+    number_hidden_layers=1,
+    activation=torch.nn.GELU(),
+    device=device,
+)
+criterion = torch.nn.MSELoss()
+
 ###############################################################################
+# GradMax growth step
+# -------------------
+#
+# This function replaces ``grow`` of the GrowingContainer tutorial.
 
 
-def count_parameters(model: torch.nn.Module) -> int:
-    """Return the number of trainable parameters in a model."""
-    return sum(
-        parameter.numel() for parameter in model.parameters() if parameter.requires_grad
-    )
-
-
-def grow_with_gradmax(
+def gradmax_growth_step(
     model: GrowingMLP,
-    device: torch.device,
     train_loader: torch.utils.data.DataLoader,
-    layer_to_grow: int,
-    neurons_to_add: int = 2,
-) -> float:
-    """Run one GradMax growth step and return the chosen scaling factor."""
-    model.set_growing_layers(index=layer_to_grow)
+    layer_index: int,
+    neurons_to_add: int,
+    scale: float = 0.5,
+) -> None:
+    """
+    Add neurons to a hidden layer with GradMax.
+
+    Parameters
+    ----------
+    model : GrowingMLP
+        model to grow
+    train_loader : torch.utils.data.DataLoader
+        data used to estimate the gradient statistics
+    layer_index : int
+        index of the hidden layer to grow
+    neurons_to_add : int
+        maximum number of neurons :math:`k` to add, fewer are added if :math:`M`
+        has fewer significant singular values
+    scale : float
+        scale :math:`s`: the fan-out weights of each new neuron have a norm
+        :math:`s` times the mean norm of those of the existing neurons
+    """
+    # Gradient statistics of the layer, including M. As in the GrowingContainer
+    # tutorial, the averaging is done by GroMo, hence reduction="sum".
+    model.set_growing_layers(index=layer_index)
     compute_statistics(
         model,
         train_loader,
@@ -74,284 +166,96 @@ def grow_with_gradmax(
         device=device,
     )
 
-    # Compute the optimal updates for the new neurons using GradMax flags
-    # - ``compute_delta=False``: skip the natural-gradient delta update
-    # - ``use_covariance=False``: do not precondition with ``S``
-    # - ``alpha_zero=True``: keep the incoming weights of newly added neurons at zero
-    # - ``use_projection=False``: use the raw gradient signal instead of the projected one
+    # Steps 1 and 2: alpha = 0 and omega = top singular vectors of M.
     model.compute_optimal_updates(
         maximum_added_neurons=neurons_to_add,
-        compute_delta=False,
-        use_covariance=False,
         alpha_zero=True,
         use_projection=False,
+        use_covariance=False,
+        compute_delta=False,
         ignore_singular_values=True,
     )
+    model.reset_computation()
     model.dummy_select_update()
 
-    # Normalize the optimal updates using GradMax normalization
-    model._growing_layers[0].normalize_optimal_updates(
+    # Step 3: rescale omega. The normalization is a method of the grown layer.
+    grown_layer = model.currently_updated_layer
+    assert isinstance(grown_layer, GrowingModule)
+    grown_layer.normalize_optimal_updates(
         normalization_type="gradmax_normalization",
-        gradmax_scale=1.0,
+        gradmax_scale=scale,
     )
 
+    # Add the neurons. The scaling factor must be 1 to keep the norm set at
+    # step 3: its default, 0, would give dead neurons (alpha = omega = 0).
+    model.set_scaling_factor(1.0)
     model.apply_change()
-    model.reset_computation()
 
-
-def plot_history(history: dict[str, list[float] | list[int] | list[str]]) -> None:
-    """Plot the evolution of loss and parameter count across training."""
-    fig, ax1 = plt.subplots(figsize=(12, 6))
-
-    init_indices = [
-        i for i, step_type in enumerate(history["step_type"]) if step_type == "INIT"
-    ]
-    sgd_indices = [
-        i for i, step_type in enumerate(history["step_type"]) if step_type == "SGD"
-    ]
-    gro_indices = [
-        i for i, step_type in enumerate(history["step_type"]) if step_type == "GRO"
-    ]
-
-    ax1.set_xlabel("Training step", fontsize=12, fontweight="bold")
-    ax1.set_ylabel("Test loss", color="tab:blue", fontsize=12, fontweight="bold")
-    ax1.plot(
-        history["step"],
-        history["test_loss"],
-        color="tab:blue",
-        alpha=0.3,
-        linewidth=2,
-        linestyle="--",
-    )
-    ax1.scatter(
-        [history["step"][i] for i in init_indices],
-        [history["test_loss"][i] for i in init_indices],
-        color="gray",
-        marker="s",
-        s=100,
-        label="Initial",
-        zorder=3,
-        edgecolors="black",
-        linewidths=1,
-    )
-    ax1.scatter(
-        [history["step"][i] for i in sgd_indices],
-        [history["test_loss"][i] for i in sgd_indices],
-        color="tab:blue",
-        marker="o",
-        s=80,
-        label="SGD",
-        zorder=3,
-        alpha=0.7,
-    )
-    ax1.scatter(
-        [history["step"][i] for i in gro_indices],
-        [history["test_loss"][i] for i in gro_indices],
-        color="tab:blue",
-        marker="*",
-        s=300,
-        label="GradMax growth",
-        zorder=4,
-        edgecolors="darkblue",
-        linewidths=1.5,
-    )
-    ax1.tick_params(axis="y", labelcolor="tab:blue")
-    ax1.grid(True, alpha=0.3, linestyle=":")
-
-    ax2 = ax1.twinx()
-    ax2.set_ylabel(
-        "Number of parameters",
-        color="tab:orange",
-        fontsize=12,
-        fontweight="bold",
-    )
-    ax2.plot(
-        history["step"],
-        history["num_params"],
-        color="tab:orange",
-        alpha=0.3,
-        linewidth=2,
-        linestyle="--",
-    )
-    ax2.scatter(
-        [history["step"][i] for i in init_indices],
-        [history["num_params"][i] for i in init_indices],
-        color="gray",
-        marker="s",
-        s=100,
-        zorder=3,
-        edgecolors="black",
-        linewidths=1,
-    )
-    ax2.scatter(
-        [history["step"][i] for i in sgd_indices],
-        [history["num_params"][i] for i in sgd_indices],
-        color="tab:orange",
-        marker="o",
-        s=80,
-        label="SGD parameters",
-        zorder=3,
-        alpha=0.7,
-    )
-    ax2.scatter(
-        [history["step"][i] for i in gro_indices],
-        [history["num_params"][i] for i in gro_indices],
-        color="tab:orange",
-        marker="*",
-        s=300,
-        label="GradMax parameters",
-        zorder=4,
-        edgecolors="darkorange",
-        linewidths=1.5,
-    )
-    ax2.tick_params(axis="y", labelcolor="tab:orange")
-
-    lines1, labels1 = ax1.get_legend_handles_labels()
-    lines2, labels2 = ax2.get_legend_handles_labels()
-    ax1.legend(lines1 + lines2, labels1 + labels2, loc="upper right", framealpha=0.9)
-    plt.title(
-        "GradMax: model performance and capacity evolution",
-        fontsize=14,
-        fontweight="bold",
-    )
-    fig.tight_layout()
-    plt.show()
-
-
-device = global_device()
-print(f"Using device: {device}")
 
 ###############################################################################
-# Step 3: Define the data loaders
-# --------------------------------
+# Function preservation
+# ---------------------
 #
-# We use a custom dataloader with synthetic data for training and testing.
-#
-# The input :math:`x \sim \mathcal{N}(0_k, 1_k)` and the target is defined as:
-#
-# .. math::
-#
-#   y[d] = \sum_{i=1}^{k} \sin(i x[i] + d)
-###############################################################################
+# We add one neuron (:math:`k = 1`) to the hidden layer and check that the
+# output of the network on a batch is unchanged.
 
-in_features = 10
-out_features = 3
-hidden_size = 2
-number_hidden_layers = 2
-growth_steps = 2
-intermediate_epochs = 2
-neurons_to_add = 2
-
-train_loader = MultiSinDataloader(
-    nb_sample=4,
-    batch_size=256,
-    seed=0,
-    in_features=in_features,
-    out_features=out_features,
-    device=device,
-)
-test_loader = MultiSinDataloader(
-    nb_sample=4,
-    batch_size=256,
-    seed=1,
-    in_features=in_features,
-    out_features=out_features,
-    device=device,
-)
+x, _ = next(iter(train_loader))
+output_before = model(x)
+gradmax_growth_step(model, train_loader, layer_index=0, neurons_to_add=1)
+print(f"Same output after the growth: {torch.equal(model(x), output_before)}")
 
 ###############################################################################
-# Step 4: Create the Initial Model
-# --------------------------------
+# Gradient maximality
+# -------------------
 #
-# Now we create our ``GrowingMLP`` model with:
-#
-# - **Input size**: 10 (features)
-# - **Output size**: 3 (targets)
-# - **Hidden size**: 2 neurons (intentionally small - we'll grow it!)
-# - **Number of hidden layers**: 2
-#
-# Starting with such a small network demonstrates how GroMo can grow the
-# architecture from minimal capacity.
-###############################################################################
-model = GrowingMLP(
-    in_features=in_features,
-    out_features=out_features,
-    hidden_size=hidden_size,
-    number_hidden_layers=number_hidden_layers,
-    activation=torch.nn.GELU(),  # GELU is used here because ReLU would not work with Gradmax.
-    use_bias=True,
-    device=device,
-)
+# For :math:`k = 1`, :math:`\omega = c\, u_1` maximizes
+# :math:`\|\omega^\top M\|` over all :math:`\omega` of norm :math:`c`. We
+# compare :math:`\|\nabla_\alpha L\|` for this :math:`\omega` and for random
+# :math:`\omega` of norm :math:`c`: they may approach it but never exceed it.
+# As :math:`\alpha = 0`, changing :math:`\omega` changes neither the function
+# nor :math:`M`.
 
-history: dict[str, list[float] | list[int] | list[str]] = {
-    "step": [],
-    "test_loss": [],
-    "num_params": [],
-    "step_type": [],
-}
+n_random_omega = 20
+hidden_layer, output_layer = model.layers
+assert isinstance(hidden_layer, LinearGrowingModule)
+assert isinstance(output_layer, LinearGrowingModule)
+omega = output_layer.weight[:, -1]  # view on the fan-out weights of the new neuron
 
-###############################################################################
-# Step 5: Training Loop with Growth
-# --------------------------------
-###############################################################################
 
-criterion = torch.nn.MSELoss()
-learning_rate = 1e-2
-optimizer = torch.optim.SGD(model.parameters(), lr=learning_rate)
-initial_loss, _ = evaluate_model(model, test_loader, criterion, device=device)
-print(f"[N/A] Step {0}, Initial Loss: {initial_loss:.4f}")
-history["step"].append(0)
-history["test_loss"].append(initial_loss)
-history["num_params"].append(count_parameters(model))
-history["step_type"].append("INIT")
-
-last_loss = initial_loss
-for growth_step in range(growth_steps):
-    print(f"\nGrowth cycle {growth_step + 1}/{growth_steps}")
-
-    for epoch in range(intermediate_epochs):
-        gradient_descent(
-            model,
-            train_loader,
-            optimizer,
-            scheduler=None,
-            loss_function=criterion,
-            device=device,
-        )
-        train_loss, _ = evaluate_model(model, train_loader, criterion, device=device)
-        test_loss, _ = evaluate_model(model, test_loader, criterion, device=device)
-        current_step = growth_step * (intermediate_epochs + 1) + epoch + 1
-        print(
-            f"[SGD] step {current_step}, train loss: {train_loss:.4f}, "
-            f"test loss: {test_loss:.4f} ({test_loss - last_loss:+.4f})"
-        )
-        last_loss = test_loss
-        history["step"].append(current_step)
-        history["test_loss"].append(test_loss)
-        history["num_params"].append(count_parameters(model))
-        history["step_type"].append("SGD")
-
-    layer_to_grow: int = growth_step % max(1, number_hidden_layers)
-    print(f"Growing layer {layer_to_grow} with GradMax flags")
-    grow_with_gradmax(
-        model,
-        device=device,
-        train_loader=train_loader,
-        layer_to_grow=layer_to_grow,
-        neurons_to_add=neurons_to_add,
+def fan_in_gradient_norm(hidden_layer: LinearGrowingModule) -> float:
+    """Norm of the gradient of the training loss w.r.t. alpha, bias included."""
+    loss = sum(criterion(model(x), y) for x, y in train_loader)
+    weight_gradient, bias_gradient = torch.autograd.grad(
+        loss, [hidden_layer.weight, hidden_layer.bias]
     )
-    test_loss, _ = evaluate_model(model, test_loader, criterion, device=device)
-    current_step = (growth_step + 1) * (intermediate_epochs + 1)
-    print(f"[GRO] step {current_step}, test loss: {test_loss:.4f}")
-    last_loss = test_loss
-    history["step"].append(current_step)
-    history["test_loss"].append(test_loss)
-    history["num_params"].append(count_parameters(model))
-    history["step_type"].append("GRO")
+    return torch.cat([weight_gradient[-1], bias_gradient[-1:]]).norm().item()
 
-print("\nFinal model:")
-print(model)
-print(f"Final test loss: {last_loss:.4f}")
-print(f"Improvement: {history['test_loss'][0] - last_loss:.4f}")
 
-plot_history(history)
+gradmax_norm = fan_in_gradient_norm(hidden_layer)
+
+c = omega.norm().item()
+random_omegas = torch.randn(n_random_omega, out_features, device=device)
+random_omegas *= c / random_omegas.norm(dim=1, keepdim=True)
+random_norms = []
+for random_omega in random_omegas:
+    with torch.no_grad():
+        omega.copy_(random_omega)
+    random_norms.append(fan_in_gradient_norm(hidden_layer))
+
+print(f"GradMax: {gradmax_norm:.4f}, best random: {max(random_norms):.4f}")
+
+plt.hist(random_norms, bins=20, label=r"random $\omega$")
+plt.axvline(gradmax_norm, color="tab:red", linewidth=2, label=r"GradMax $\omega$")
+plt.xlabel(r"$\|\nabla_\alpha L\|$ right after the growth")
+plt.ylabel("number of random draws")
+plt.legend()
+plt.show()
+
+###############################################################################
+# Growing during training
+# -----------------------
+#
+# To grow the network during training, call ``gradmax_growth_step`` instead of
+# ``grow`` in the training loop of the GrowingContainer tutorial. As there,
+# create a new optimizer after each growth step: the growth replaces the weight
+# tensors of the grown layers.
