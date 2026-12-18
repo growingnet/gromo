@@ -903,7 +903,7 @@ class TestGrowingGrowraConv2dFOGRO(TestCase):
             use_fisher=True,
         )
         lora.sub_select_optimal_added_parameters(keep_neurons=2)
-        lora.apply_change(scaling_factor=1.0, extension_size=2)
+        lora.apply_change(scaling_factor=1.0)  # the sub-selected candidates (1 here)
         lora.reset_computation()
 
         self.assertGreater(lora.rank, 0)
@@ -929,7 +929,7 @@ class TestGrowingGrowraConv2dFOGRO(TestCase):
             use_fisher=True,
         )
         lora.sub_select_optimal_added_parameters(keep_neurons=2)
-        lora.apply_change(scaling_factor=1.0, extension_size=2)
+        lora.apply_change(scaling_factor=1.0)  # the sub-selected candidates (1 here)
         lora.reset_computation()
 
         x2 = _randn(2, 3, 8, 8)
@@ -991,7 +991,7 @@ class TestGrowingGrowraConv2dFOGRO(TestCase):
             use_fisher=True,
         )
         lora.sub_select_optimal_added_parameters(keep_neurons=2)
-        lora.apply_change(scaling_factor=1.0, extension_size=2, lr_init=0.5)
+        lora.apply_change(scaling_factor=1.0, lr_init=0.5)
         self.assertEqual(lora.lr_init, 0.5)
         lora.reset_computation()
 
@@ -3275,3 +3275,195 @@ class TestGrowRANormalizationStrategies(TestGrowRANormalizationTargets):
         case = self._make_linear()
         with self.assertRaises(TypeError):
             case.block.normalize_optimal_updates(normalization_type=42)
+
+
+class TestApplyChangeGuards(TorchTestCase):
+    """``GrowRABlock.apply_change``: the zero-scaling guard and ``extension_size``.
+
+    One Fisher growth step leaves ``pending`` candidate ranks on a block: rows
+    ``A_c`` of the A extension and columns ``B_c`` of the B extension, ordered by
+    decreasing singular value.  ``apply_change(extension_size=k)`` must merge
+    ``A_c[:k]`` and ``B_c[:, :k]`` (after normalization), and must refuse to
+    merge with a zero extension scaling, which would add ranks with
+    ``A = B = 0``: there ``dL/dA = s B^T G X^T = 0`` and ``dL/dB = s G (A X)^T
+    = 0``, so the new ranks never train.
+    """
+
+    pending = 3
+
+    def _factories(self):
+        yield "linear", lambda: (GrowRALinear(_linear(8, 6)), _randn(32, 8))
+        yield (
+            "conv2d",
+            lambda: (
+                GrowRAConv2d(_conv2d(3, 5, kernel_size=3, padding=1)),
+                _randn(4, 3, 8, 8),
+            ),
+        )
+
+    def _with_candidates(self, block, x):
+        """Compute ``pending`` candidates on ``block`` from a tanh objective.
+
+        The tanh objective gives distinct singular values, hence candidates of
+        distinct norms, so that a joint normalization depends on which
+        candidates it sees.
+        """
+        block.init_computation()
+        block.zero_grad()
+        torch.tanh(block(x)).sum().backward()
+        block.update_computation()
+        block.compute_optimal_updates(
+            maximum_added_neurons=self.pending,
+            compute_delta=False,
+            use_projection=False,
+            ignore_singular_values=False,
+            use_fisher=True,
+        )
+        block.reset_computation()
+        pending_b = block.second_layer.extended_input_layer.weight
+        self.assertEqual(pending_b.shape[1], self.pending, "fixture: candidates")
+        return block
+
+    def _make(self, factory):
+        torch.manual_seed(0)
+        block, x = factory()
+        return self._with_candidates(block, x), x
+
+    @staticmethod
+    def _state(block):
+        """Everything a refused ``apply_change`` must leave untouched."""
+        return (
+            block.rank,
+            block.first_layer.weight.detach().clone(),
+            block.second_layer.weight.detach().clone(),
+            block.first_layer.extended_output_layer.weight.detach().clone(),
+            block.second_layer.extended_input_layer.weight.detach().clone(),
+        )
+
+    def _assert_unchanged(self, block, before):
+        after = self._state(block)
+        self.assertEqual(after[0], before[0], "rank changed")
+        for name, a, b in zip(
+            ("A", "B", "A_c", "B_c"), after[1:], before[1:], strict=True
+        ):
+            self.assertTrue(torch.equal(a, b), f"{name} changed")
+
+    def test_zero_scaling_raises(self):
+        """The stored factor (0 on a new block) and an explicit 0 are refused."""
+        for name, factory in self._factories():
+            for scaling_factor in (None, 0.0, torch.zeros(1)):
+                with self.subTest(layer=name, scaling_factor=scaling_factor):
+                    block, _ = self._make(factory)
+                    before = self._state(block)
+                    with self.assertRaisesRegex(ValueError, "scaling"):
+                        block.apply_change(
+                            extension_size=2, scaling_factor=scaling_factor
+                        )
+                    self._assert_unchanged(block, before)
+
+    def test_stored_scaling_factor_is_used(self):
+        """``set_scaling_factor`` makes ``scaling_factor=None`` merge trainable ranks.
+
+        After the merge, the new ranks must be non-zero and receive non-zero
+        gradients.  ``delete_update`` puts the stored factor back to 0, so the
+        next growth step is refused again until it is set.
+        """
+        for name, factory in self._factories():
+            with self.subTest(layer=name):
+                block, x = self._make(factory)
+                block.set_scaling_factor(1.0)
+                block.apply_change(extension_size=2)
+                block.delete_update()
+                self.assertEqual(block.rank, 2)
+
+                block.zero_grad()
+                torch.tanh(block(x)).sum().backward()
+                for factor, weight in (
+                    ("A", block.first_layer.weight),
+                    ("B", block.second_layer.weight),
+                ):
+                    self.assertGreater(weight.norm().item(), 0, f"{factor} is zero")
+                    assert weight.grad is not None
+                    self.assertGreater(
+                        weight.grad.norm().item(), 0, f"{factor} gets no gradient"
+                    )
+
+                self._with_candidates(block, x)
+                with self.assertRaisesRegex(ValueError, "scaling"):
+                    block.apply_change(extension_size=2)
+
+    def test_extension_size_keeps_first_candidates(self):
+        """``apply_change(k)`` merges the first k candidates, normalized as a set.
+
+        Without normalization the merged ranks are exactly ``A_c[:k]`` and
+        ``B_c[:, :k]``.  With a joint normalization (one scalar per factor,
+        computed from the ranks it sees), the result equals sub-selecting the
+        k candidates before ``apply_change``.
+        """
+        k = 2
+        for name, factory in self._factories():
+            with self.subTest(layer=name, normalization=None):
+                block, _ = self._make(factory)
+                a_c, b_c = self._state(block)[3:]
+                block.apply_change(
+                    extension_size=k, scaling_factor=1.0, normalization=None
+                )
+                self.assertEqual(block.rank, k)
+                self.assertTrue(torch.equal(block.first_layer.weight, a_c[:k]))
+                self.assertTrue(torch.equal(block.second_layer.weight, b_c[:, :k]))
+
+            with self.subTest(layer=name, normalization="growra_joint"):
+                inside, _ = self._make(factory)
+                inside.apply_change(
+                    extension_size=k, scaling_factor=1.0, normalization="growra_joint"
+                )
+                before, _ = self._make(factory)
+                before.sub_select_optimal_added_parameters(keep_neurons=k)
+                before.apply_change(
+                    extension_size=k, scaling_factor=1.0, normalization="growra_joint"
+                )
+                self.assertEqual(inside.rank, k)
+                self.assertTrue(
+                    torch.equal(inside.first_layer.weight, before.first_layer.weight)
+                )
+                self.assertTrue(
+                    torch.equal(inside.second_layer.weight, before.second_layer.weight)
+                )
+
+    def test_extension_size_out_of_range_raises(self):
+        """A negative size, or more ranks than pending, is refused."""
+        for name, factory in self._factories():
+            for size in (-1, self.pending + 1):
+                with self.subTest(layer=name, extension_size=size):
+                    block, _ = self._make(factory)
+                    before = self._state(block)
+                    with self.assertRaisesRegex(ValueError, "pending"):
+                        block.apply_change(extension_size=size, scaling_factor=1.0)
+                    self._assert_unchanged(block, before)
+
+    def test_extension_size_zero_merges_nothing(self):
+        """``extension_size=0`` drops the candidates; no scaling is needed."""
+        for name, factory in self._factories():
+            with self.subTest(layer=name):
+                block, _ = self._make(factory)
+                a, b = self._state(block)[1:3]
+                block.apply_change(extension_size=0, apply_delta=False)
+                self.assertEqual(block.rank, 0)
+                self.assertFalse(block._has_pending_extensions())
+                self.assertTrue(torch.equal(block.first_layer.weight, a))
+                self.assertTrue(torch.equal(block.second_layer.weight, b))
+
+    def test_allocated_extensions(self):
+        """Extensions without singular values: all of them merge, a subset is refused."""
+        for name, factory in self._factories():
+            with self.subTest(layer=name):
+                torch.manual_seed(0)
+                block, _ = factory()
+                block.allocate_layer_extensions(extension_size=4)
+                with torch.no_grad():
+                    nn.init.normal_(block.first_layer.extended_output_layer.weight)
+                    nn.init.normal_(block.second_layer.extended_input_layer.weight)
+                with self.assertRaisesRegex(ValueError, "singular values"):
+                    block.apply_change(extension_size=2, scaling_factor=1.0)
+                block.apply_change(scaling_factor=1.0)
+                self.assertEqual(block.rank, 4)

@@ -73,7 +73,8 @@ def _grow(lora_model, data, added_rank=2):
     for m in growra_mods:
         if added_rank is not None:
             m.sub_select_optimal_added_parameters(keep_neurons=added_rank)
-        m.apply_change(scaling_factor=1.0, extension_size=added_rank)
+        # Merge what was sub-selected: fewer than added_rank when fewer candidates exist.
+        m.apply_change(scaling_factor=1.0)
     for m in growra_mods:
         m.reset_computation()
 
@@ -1000,6 +1001,37 @@ class TestGrowRAModelExtendedForward(TestCase):
             torch.allclose(out_fwd, out_ext),
             "extended_forward should differ from forward when growth directions are set",
         )
+
+    def test_container_apply_change_requires_scaling_factor(self):
+        """``select_best_update(); apply_change()`` passes no scaling factor.
+
+        With the stored factor at 0 it must raise rather than merge ranks with
+        A = B = 0; after ``set_scaling_factor(1.0)`` it grows the selected layer.
+        """
+        torch.manual_seed(0)
+        lora_model = get_growra_model(_make_simple_model())
+        x, y = _randn(8, 10), _randn(8, 5)
+
+        def candidates():
+            lora_model.init_computation()
+            lora_model.zero_grad()
+            nn.functional.mse_loss(lora_model(x), y).backward()
+            lora_model.update_computation()
+            lora_model.compute_optimal_updates(use_fisher=True, compute_delta=False)
+            lora_model.reset_computation()
+            return lora_model.select_best_update()
+
+        best = candidates()
+        with self.assertRaisesRegex(ValueError, "scaling"):
+            lora_model.apply_change()
+        self.assertEqual([m.rank for m in lora_model.growra_modules()], [0, 0])
+
+        best = candidates()
+        lora_model.set_scaling_factor(1.0)
+        lora_model.apply_change()
+        grown = lora_model.growra_modules()[best]
+        self.assertGreater(grown.rank, 0)
+        self.assertGreater(grown.second_layer.weight.norm().item(), 0)
 
     def test_hooks_removed_after_exception(self):
         """Hooks must be removed even if an exception occurs inside the model forward."""

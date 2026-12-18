@@ -545,6 +545,85 @@ class GrowRABlock(GrowingBlock):
             return
         self._apply_normalization(normalization_type)
 
+    def _pending_rank(self) -> int:
+        """Number of candidate ranks pending, read on the rank axis of B (dim 1).
+
+        Returns
+        -------
+        int
+            Number of columns of the pending B extension.
+        """
+        return self._extension_weight(self.second_layer.extended_input_layer).shape[1]
+
+    def _merge_error(
+        self, extension_size: int | None, scaling_factor: float | torch.Tensor | None
+    ) -> str | None:
+        """Why merging the pending candidates as asked must be refused, if it must.
+
+        Three cases are refused:
+
+        - ``extension_size`` is negative or exceeds the pending candidates;
+        - it is smaller than their number while they have no singular values to
+          order them (extensions made by ``allocate_layer_extensions`` or
+          ``create_layer_extensions``);
+        - a rank would be merged with a zero extension scaling.
+          ``GrowingModule.apply_change`` multiplies the new B columns by the
+          input extension scaling and the new A rows by the output extension
+          scaling of ``first_layer``.  ``scaling_factor`` sets both; ``None``
+          uses the stored values, which are 0 on a new block and after
+          ``delete_update``.  A zero erases the computed extension of that
+          factor, and with both at zero the new ranks have A = B = 0, where both
+          gradients vanish.
+
+        Parameters
+        ----------
+        extension_size : int | None
+            Number of pending candidates to merge, ``None`` for all of them.
+        scaling_factor : float | torch.Tensor | None
+            The ``scaling_factor`` given to ``apply_change``.
+
+        Returns
+        -------
+        str | None
+            The reason for refusing, or ``None`` when the merge can proceed.
+        """
+        pending = self._pending_rank()
+        if extension_size is not None:
+            if not 0 <= extension_size <= pending:
+                return (
+                    f"{self.name}: extension_size={extension_size}, but {pending} "
+                    f"candidate rank(s) are pending."
+                )
+            if extension_size < pending and self.eigenvalues_extension is None:
+                return (
+                    f"{self.name}: cannot keep {extension_size} of the {pending} "
+                    f"pending candidate ranks without their singular values "
+                    f"(eigenvalues_extension is None). Size the extensions to the "
+                    f"ranks to merge instead."
+                )
+            if extension_size == 0:
+                return None
+        if scaling_factor is not None:
+            scalings = {"scaling_factor": float(torch.as_tensor(scaling_factor).item())}
+        else:
+            scalings = {
+                "input_extension_scaling": self.second_layer.input_extension_scaling.item(),
+                "output_extension_scaling": (
+                    self.first_layer.output_extension_scaling.item()
+                ),
+            }
+        zeros = [name for name, value in scalings.items() if value == 0]
+        if zeros:
+            return (
+                f"{self.name}: merging new ranks with {' and '.join(zeros)} = 0 "
+                f"would zero their computed extension (A = B = 0 when both are 0: "
+                f"the new ranks get no gradient and never train). Pass "
+                f"scaling_factor (1.0 keeps the extensions as computed and "
+                f"normalized) or call set_scaling_factor first; the stored factor "
+                f"is 0 on a new block and after delete_update."
+            )
+        return None
+
     def apply_change(
         self,
         extension_size: int | None = None,
@@ -555,7 +634,12 @@ class GrowRABlock(GrowingBlock):
         lr_init: float | None = None,
         normalization: NormalizationSpec = "growra",
     ) -> None:
-        """Normalize the pending new ranks, then apply the change.
+        """Keep the first candidates, normalize them, then apply the change.
+
+        When the extension is applied, the first ``extension_size`` pending
+        candidates are kept (``sub_select_optimal_added_parameters``) and the
+        others dropped, before the normalization: the joint normalizations see
+        only the ranks that are merged.
 
         The normalization runs *before* the merge: the new ranks are then whole
         tensors instead of a slice, ``scaling_factor`` is applied on top of the
@@ -564,16 +648,21 @@ class GrowRABlock(GrowingBlock):
         With ``scaling_factor=1`` the result is bit-identical to normalizing
         after the merge.
 
-        The first four parameters are those of ``GrowingBlock.apply_change`` and
-        are forwarded unchanged; the two keyword-only ones are GrowRA-specific
-        and consumed here, the base method rejecting them.
+        The first four parameters are those of ``GrowingBlock.apply_change``;
+        the two keyword-only ones are GrowRA-specific and consumed here, the base
+        method rejecting them.
 
         Parameters
         ----------
         extension_size : int | None
-            Number of new ranks to merge, see ``GrowingBlock.apply_change``.
+            Number of pending candidate ranks to merge: the first ones, which
+            have the largest singular values.  ``None`` merges every pending
+            candidate.
         scaling_factor : float | torch.Tensor | None
-            Scaling applied to the update, see ``GrowingBlock.apply_change``.
+            Scaling of the new A rows and B columns (squared for the optimal
+            delta), see ``GrowingBlock.apply_change``.  ``None`` uses the stored
+            factor, which is 0 on a new block and after ``delete_update``: pass
+            it here or set it with ``set_scaling_factor``.
         apply_delta : bool
             Whether to apply the optimal delta, see ``GrowingBlock.apply_change``.
         apply_extension : bool
@@ -587,7 +676,24 @@ class GrowRABlock(GrowingBlock):
             for the GrowRA strategies; any name the base dispatch knows also
             works, as does a callable taking this block.  ``None`` keeps the
             magnitudes ``compute_optimal_updates`` produced.
+
+        Raises
+        ------
+        ValueError
+            If new ranks would be merged with a zero extension scaling (see
+            ``scaling_factor``), or if ``extension_size`` is negative, exceeds
+            the pending candidates, or is smaller than their number while they
+            have no singular values to order them.  Nothing is modified then.
         """
+        if apply_extension and self._has_pending_extensions():
+            error = self._merge_error(extension_size, scaling_factor)
+            if error is not None:
+                raise ValueError(error)
+            pending = self._pending_rank()
+            if extension_size is None:
+                extension_size = pending
+            elif extension_size < pending:
+                self.sub_select_optimal_added_parameters(keep_neurons=extension_size)
         if lr_init is not None:
             self.lr_init = lr_init
         if (
