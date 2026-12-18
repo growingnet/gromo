@@ -799,6 +799,19 @@ class TestGrowingGrowraConv2dInit(TestCase):
         with self.assertRaises(ValueError):
             GrowRAConv2d(conv, rank=2)
 
+    def test_non_zero_padding_mode_raises(self):
+        """Padding other than zeros is refused.
+
+        The adapter convolution, the DoRA path and ``merge`` pad with zeros, so
+        the merged layer would not compute the wrapped convolution near the
+        borders.
+        """
+        for mode in ("reflect", "replicate", "circular"):
+            with self.subTest(mode=mode):
+                conv = _conv2d(3, 4, kernel_size=3, padding=1, padding_mode=mode)
+                with self.assertRaisesRegex(ValueError, "padding_mode"):
+                    GrowRAConv2d(conv, rank=2)
+
 
 class TestGrowingGrowraConv2dForward(TestCase):
     """Tests for GrowRAConv2d forward pass."""

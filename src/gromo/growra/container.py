@@ -131,6 +131,12 @@ def _inject_growra_inplace(
         Rank each injected adapter starts at. Default ``0`` (no adaptation
         until the first growth step). A seed rank ``> 0`` is initialized to a
         no-op adapter (Kaiming A, zero B) by the wrapper constructors.
+
+    Raises
+    ------
+    ValueError
+        If ``model`` is itself a layer to wrap: the wrapper cannot replace the
+        model in its parent.
     """
     all_types: UnionType = _LinearLayerType | _Conv2dLayerType
     replacements: list[tuple[nn.Module, str, nn.Module]] = []
@@ -146,6 +152,12 @@ def _inject_growra_inplace(
             continue
         if any(full_name.startswith(wn + ".") for wn in wrapped_names):
             continue
+        if not full_name:
+            raise ValueError(
+                f"The model is itself a layer to wrap ({type(module).__name__}). "
+                "Put it in a container, e.g. nn.Sequential(layer), or wrap it "
+                "directly with GrowRALinear / GrowRAConv2d."
+            )
 
         parts = full_name.rsplit(".", 1)
         if len(parts) == 1:
@@ -449,12 +461,33 @@ class GrowRAModel(SequentialGrowingModel):
         return self
 
     def growra_state_dict(self) -> dict[str, torch.Tensor]:
-        """Extract adapter parameters as a portable state dict."""
+        """Extract adapter parameters as a portable state dict.
+
+        Returns
+        -------
+        dict[str, torch.Tensor]
+            :func:`get_growra_state_dict` of the wrapped model: the keys are
+            relative to ``self.model`` (no ``model.`` prefix).
+        """
         return get_growra_state_dict(self.model)
 
-    def load_growra_state_dict(self, state: dict[str, torch.Tensor]) -> None:
-        """Load adapter parameters from a state dict."""
-        load_growra_state_dict(self.model, state)
+    def load_growra_state_dict(
+        self, state: dict[str, torch.Tensor], strict: bool = True
+    ) -> None:
+        """Load adapter parameters from a state dict.
+
+        See :func:`load_growra_state_dict`, applied to the wrapped model.
+
+        Parameters
+        ----------
+        state : dict[str, torch.Tensor]
+            State dict from :meth:`growra_state_dict` (keys relative to
+            ``self.model``).
+        strict : bool
+            Whether every adapter must be in ``state`` and every key of
+            ``state`` must belong to an adapter, by default True.
+        """
+        load_growra_state_dict(self.model, state, strict=strict)
 
     def extra_repr(self) -> str:
         """Return extra representation string."""
@@ -499,7 +532,9 @@ def get_growra_model(
     Parameters
     ----------
     model : nn.Module
-        Pretrained model to adapt. Modified in-place.
+        Pretrained model to adapt. Modified in-place. Its targeted layers are
+        replaced in their parent module, so ``model`` cannot be a targeted
+        layer itself (``ValueError``): pass ``nn.Sequential(layer)`` instead.
     scaling : float | Callable[[int], float]
         Scaling factor applied to every adapter output. A float gives a fixed
         scaling regardless of rank (default ``1.0``, rank-invariant). A
@@ -609,12 +644,25 @@ def merge_all_growra(model: nn.Module) -> nn.Module:
     Parameters
     ----------
     model : nn.Module
+        Model containing GrowRA adapters. It cannot be an adapter itself: merge
+        a bare adapter with its ``merge`` method.
 
     Returns
     -------
     nn.Module
         Same object with adapter wrappers replaced by merged layers.
+
+    Raises
+    ------
+    ValueError
+        If ``model`` is itself a GrowRA adapter, which cannot be replaced in
+        place.
     """
+    if isinstance(model, _GrowRATypes):
+        raise ValueError(
+            f"The model is itself a GrowRA adapter ({type(model).__name__}): "
+            "use model.merge(), which returns the merged layer."
+        )
     replacements: list[tuple[nn.Module, str, nn.Module]] = []
     named_dict = dict(model.named_modules())
 
@@ -667,8 +715,97 @@ def get_growra_state_dict(model: nn.Module) -> dict[str, torch.Tensor]:
     return growra_state
 
 
-def load_growra_state_dict(model: nn.Module, state: dict[str, torch.Tensor]) -> None:
+# Keys that get_growra_state_dict writes for each adapter (after its prefix).
+_STATE_KEYS = (
+    "first_layer.weight",
+    "second_layer.weight",
+    "rank",
+    "scaling",
+    "use_dora",
+    "magnitude",
+)
+
+
+def _state_uses_dora(state: dict[str, torch.Tensor], prefix: str) -> bool:
+    """Whether the state saved the adapter of ``prefix`` with DoRA.
+
+    Parameters
+    ----------
+    state : dict[str, torch.Tensor]
+        State dict from :func:`get_growra_state_dict`.
+    prefix : str
+        Key prefix of the adapter (its module name followed by a dot).
+
+    Returns
+    -------
+    bool
+        Value of the ``use_dora`` entry, ``False`` when it is absent.
+    """
+    key = f"{prefix}use_dora"
+    return key in state and bool(state[key].item())
+
+
+def _load_adapter_state(
+    module: GrowRALinear | GrowRAConv2d, prefix: str, state: dict[str, torch.Tensor]
+) -> None:
+    """Load the checked state of one adapter (see :func:`load_growra_state_dict`).
+
+    Parameters
+    ----------
+    module : GrowRALinear | GrowRAConv2d
+        Adapter to load into.
+    prefix : str
+        Key prefix of the adapter (its module name followed by a dot).
+    state : dict[str, torch.Tensor]
+        State dict, already checked for this adapter.
+    """
+    A_data = state[f"{prefix}first_layer.weight"]
+    B_data = state[f"{prefix}second_layer.weight"]
+    _s = state[f"{prefix}scaling"].item()
+    # NOTE: callable scaling (e.g. RSLoRA) is replaced with the scalar
+    # evaluated at the saved rank. The adaptive schedule is not preserved.
+    module._raw_scaling = _s
+    module.scaling_fn = lambda _, s=_s: s
+    module._scaling.scaling_fn = module.scaling_fn
+    state_dora = _state_uses_dora(state, prefix)
+    if state_dora:
+        module.enable_dora()
+    rank = module.rank
+    if A_data.shape[0] > rank:
+        # New ranks: the rows of A and the columns of B past the current rank,
+        # created on the device and dtype of the current weights (the device
+        # attribute of the layers can be stale after ``model.to(...)``).
+        module.first_layer.layer_out_extension(
+            A_data[rank:].to(module.first_layer.weight)
+        )
+        module.second_layer.layer_in_extension(
+            B_data[:, rank:].to(module.second_layer.weight)
+        )
+    with torch.no_grad():
+        module.first_layer.weight.copy_(A_data)
+        module.second_layer.weight.copy_(B_data)
+        if module.magnitude is not None:
+            module.magnitude.copy_(
+                state[f"{prefix}magnitude"] if state_dora else module._dora_magnitude()
+            )
+
+
+def load_growra_state_dict(
+    model: nn.Module, state: dict[str, torch.Tensor], strict: bool = True
+) -> None:
     """Load adapter parameters into a model.
+
+    The keys are relative to ``model``: load a state saved from the same kind of
+    module. :meth:`GrowRAModel.growra_state_dict` and
+    :meth:`GrowRAModel.load_growra_state_dict` use keys relative to
+    ``GrowRAModel.model``, while ``get_growra_state_dict(growra_model)`` adds the
+    prefix ``model.``.
+
+    All checks run before any adapter is modified, so a refused state leaves the
+    model unchanged. An adapter saved with DoRA switches a module without DoRA
+    to DoRA. A module with DoRA loaded from a state without DoRA gets the
+    magnitude ``||W + ΔW||`` (per output row) of the loaded weights, at which
+    its output equals the output of the saved adapter.
 
     Parameters
     ----------
@@ -676,81 +813,72 @@ def load_growra_state_dict(model: nn.Module, state: dict[str, torch.Tensor]) -> 
         Model with GrowRA layers (must have matching structure).
     state : dict[str, torch.Tensor]
         State dict from :func:`get_growra_state_dict`.
+    strict : bool
+        Whether every adapter of ``model`` must be in ``state`` and every key of
+        ``state`` must belong to an adapter of ``model``, by default True. With
+        ``False``, the adapters missing from ``state`` are left unchanged and
+        the other keys are ignored.
 
     Raises
     ------
     KeyError
-        If ``first_layer.weight`` is present for a module but
-        ``second_layer.weight`` or ``scaling`` is missing (malformed state).
+        If ``strict`` and some adapters are missing from ``state`` or some keys
+        of ``state`` belong to no adapter. Also, whatever ``strict``, if an
+        adapter has ``first_layer.weight`` but not ``second_layer.weight`` or
+        ``scaling``, or ``use_dora`` without ``magnitude`` (malformed state).
     ValueError
-        If the rank stored in the state is smaller than the module's current
-        rank (rank reduction is not supported).
+        If the stored A and B do not have the shapes of the adapter at the
+        stored rank, or if the stored rank is smaller than the adapter's
+        current rank (rank reduction is not supported).
     """
+    to_load: list[tuple[GrowRALinear | GrowRAConv2d, str]] = []
+    expected_keys: set[str] = set()
+    missing: list[str] = []
     for name, module in model.named_modules():
-        if isinstance(module, _GrowRATypes):
-            prefix = f"{name}." if name else ""
-            key_a = f"{prefix}first_layer.weight"
-            key_b = f"{prefix}second_layer.weight"
-            key_s = f"{prefix}scaling"
-            if key_a not in state:
-                continue
-            if key_b not in state or key_s not in state:
-                raise KeyError(
-                    f"State dict has '{key_a}' but is missing '{key_b}' or '{key_s}'. "
-                    "State dict is malformed."
-                )
-            A_data = state[key_a]
-            B_data = state[key_b]
-            new_rank = A_data.shape[0]
-            if new_rank < module.rank:
-                raise ValueError(
-                    f"Cannot load rank {new_rank} into module '{name}' which already "
-                    f"has rank {module.rank}. Rank reduction is not supported."
-                )
-            _s = state[key_s].item()
-            # NOTE: callable scaling (e.g. RSLoRA) is replaced with the scalar
-            # evaluated at the saved rank. The adaptive schedule is not preserved.
-            module._raw_scaling = _s
-            module.scaling_fn = lambda _, s=_s: s
-            module._scaling.scaling_fn = module.scaling_fn
-            use_dora_key = f"{prefix}use_dora"
-            if use_dora_key in state and bool(state[use_dora_key].item()):
-                if not module.use_dora:
-                    module.enable_dora()
-            if new_rank > module.rank:
-                if isinstance(module, GrowRALinear):
-                    added = new_rank - module.rank
-                    module.first_layer.add_parameters(
-                        matrix_extension=None,
-                        bias_extension=None,
-                        added_out_features=added,
-                    )
-                    module.second_layer.add_parameters(
-                        matrix_extension=None,
-                        bias_extension=None,
-                        added_in_features=added,
-                    )
-                else:
-                    added = new_rank - module.rank
-                    dev_a = module.first_layer.weight.device
-                    dev_b = module.second_layer.weight.device
-                    # A (first_layer): add output channels — new rows only
-                    module.first_layer.layer_out_extension(
-                        A_data[module.rank :].to(dev_a)
-                    )
-                    # B (second_layer): add input channels — new columns only
-                    module.second_layer.layer_in_extension(
-                        B_data[:, module.rank :].to(dev_b)
-                    )
-            with torch.no_grad():
-                module.first_layer.weight.copy_(
-                    A_data.to(module.first_layer.weight.device)
-                )
-                module.second_layer.weight.copy_(
-                    B_data.to(module.second_layer.weight.device)
-                )
-                magnitude_key = f"{prefix}magnitude"
-                if magnitude_key in state and module.magnitude is not None:
-                    module.magnitude.copy_(
-                        state[magnitude_key].to(module.magnitude.device)
-                    )
+        if not isinstance(module, _GrowRATypes):
+            continue
+        prefix = f"{name}." if name else ""
+        expected_keys.update(prefix + key for key in _STATE_KEYS)
+        key_a = f"{prefix}first_layer.weight"
+        if key_a not in state:
+            missing.append(key_a)
+            continue
+        required = [f"{prefix}second_layer.weight", f"{prefix}scaling"]
+        if _state_uses_dora(state, prefix):
+            required.append(f"{prefix}magnitude")
+        absent = [key for key in required if key not in state]
+        if absent:
+            raise KeyError(
+                f"State dict has '{key_a}' but is missing {absent}. "
+                "State dict is malformed."
+            )
+        A_data = state[key_a]
+        B_data = state[f"{prefix}second_layer.weight"]
+        new_rank = A_data.shape[0]
+        a_shape = (new_rank, *module.first_layer.weight.shape[1:])
+        b_weight = module.second_layer.weight
+        b_shape = (b_weight.shape[0], new_rank, *b_weight.shape[2:])
+        if A_data.shape != a_shape or B_data.shape != b_shape:
+            raise ValueError(
+                f"Module '{name}': the stored A {tuple(A_data.shape)} and "
+                f"B {tuple(B_data.shape)} do not fit the adapter, which expects "
+                f"{a_shape} and {b_shape} at rank {new_rank}."
+            )
+        if new_rank < module.rank:
+            raise ValueError(
+                f"Cannot load rank {new_rank} into module '{name}' which already "
+                f"has rank {module.rank}. Rank reduction is not supported."
+            )
+        to_load.append((module, prefix))
+    unexpected = sorted(set(state) - expected_keys)
+    if strict and (missing or unexpected):
+        raise KeyError(
+            "State dict does not match the GrowRA adapters of the model: "
+            f"{len(missing)} adapter(s) missing (e.g. {missing[:3]}), "
+            f"{len(unexpected)} unexpected key(s) (e.g. {unexpected[:3]}). "
+            "Keys are relative to the module passed (GrowRAModel.growra_state_dict "
+            "is relative to GrowRAModel.model). Pass strict=False to load the "
+            "matching adapters only."
+        )
+    for module, prefix in to_load:
+        _load_adapter_state(module, prefix, state)

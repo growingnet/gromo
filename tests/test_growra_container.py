@@ -9,6 +9,7 @@ Tests cover:
 - End-to-end and regression tests
 """
 
+import copy
 from unittest import TestCase
 
 import torch
@@ -20,6 +21,8 @@ from gromo.growra.container import (
     get_growra_model,
     get_growra_modules,
     get_growra_parameters,
+    get_growra_state_dict,
+    load_growra_state_dict,
     merge_all_growra,
 )
 from gromo.growra.module import GrowRAConv2d, GrowRALinear
@@ -602,12 +605,13 @@ class TestLoadGrowraStateDictCoverage(TestCase):
         ):
             self.assertTrue(torch.allclose(m1.first_layer.weight, m2.first_layer.weight))
 
-    def test_load_missing_key_is_skipped(self):
-        """load_lora_state_dict silently skips modules whose key is absent."""
+    def test_load_empty_state(self):
+        """An empty state raises by default and loads nothing with strict=False."""
         model = nn.Sequential(_linear(10, 20), nn.ReLU(), _linear(20, 5))
         lora_model = get_growra_model(model)
-        # Empty state — nothing should be loaded, no error
-        lora_model.load_growra_state_dict({})
+        with self.assertRaisesRegex(KeyError, "2 adapter"):
+            lora_model.load_growra_state_dict({})
+        lora_model.load_growra_state_dict({}, strict=False)
         for m in lora_model.growra_modules():
             self.assertEqual(m.rank, 0)
 
@@ -916,6 +920,161 @@ class TestLoadGrowraStateDictConv2dExpansion(TestCase):
         model2 = nn.Sequential(_conv2d(3, 8, kernel_size=3, padding=1))
         lora_model2 = get_growra_model(model2)
         lora_model2.load_growra_state_dict(state)  # should not raise
+
+
+# ===================== load_growra_state_dict checks =====================
+
+
+class TestLoadGrowraStateDictChecks(TorchTestCase):
+    """``load_growra_state_dict`` refuses a state that does not fit the model.
+
+    The source has two adapters, ``0`` (10 -> 20) and ``2`` (20 -> 5), grown to
+    rank 2 with a random B, so that every loaded adapter changes the output.
+    Each target starts from a copy of the same backbone, so a target equals the
+    source if and only if its adapters were loaded. A refused state must leave
+    every adapter of the target at rank 0 (the checks run before any change).
+    """
+
+    def setUp(self):
+        torch.manual_seed(0)
+        self.base = _make_simple_model()
+        self.source = get_growra_model(copy.deepcopy(self.base))
+        _grow(self.source, [(_randn(8, 10), _randn(8, 5))], added_rank=2)
+        for m in self.source.growra_modules():
+            self.assertEqual(m.rank, 2)
+            nn.init.normal_(m.second_layer.weight)
+        self.state = self.source.growra_state_dict()
+        self.x = _randn(4, 10)
+
+    def _target(self, **kwargs) -> GrowRAModel:
+        return get_growra_model(copy.deepcopy(self.base), **kwargs)
+
+    def _assert_untouched(self, target: GrowRAModel) -> None:
+        self.assertEqual([m.rank for m in target.growra_modules()], [0] * 2)
+
+    def test_prefixed_keys_raise(self):
+        """``get_growra_state_dict(growra_model)`` prefixes the keys with
+        ``model.``, while the method ``load_growra_state_dict`` reads keys
+        relative to ``growra_model.model``: it raises instead of loading
+        nothing. The function applied to the GrowRAModel itself loads it.
+        """
+        prefixed = get_growra_state_dict(self.source)
+        self.assertIn("model.0.first_layer.weight", prefixed)
+        target = self._target()
+        with self.assertRaisesRegex(KeyError, "unexpected"):
+            target.load_growra_state_dict(prefixed)
+        self._assert_untouched(target)
+        load_growra_state_dict(target, prefixed)
+        self.assertAllClose(target(self.x), self.source(self.x), atol=1e-6)
+
+    def test_unexpected_adapter(self):
+        """A target that wraps only layer ``0``: the keys of adapter ``2`` are
+        unexpected. Strict raises; ``strict=False`` loads adapter ``0``."""
+        target = self._target(target_modules=["0"])
+        with self.assertRaisesRegex(KeyError, "unexpected"):
+            target.load_growra_state_dict(self.state)
+        self.assertEqual([m.rank for m in target.growra_modules()], [0])
+        target.load_growra_state_dict(self.state, strict=False)
+        (loaded,) = target.growra_modules()
+        source = self.source.growra_modules()[0]
+        self.assertAllClose(loaded.first_layer.weight, source.first_layer.weight)
+        self.assertAllClose(loaded.second_layer.weight, source.second_layer.weight)
+
+    def test_missing_adapter(self):
+        """A state without adapter ``2``: strict raises; ``strict=False`` loads
+        adapter ``0`` and leaves adapter ``2`` at rank 0."""
+        partial = {k: v for k, v in self.state.items() if k.startswith("0.")}
+        target = self._target()
+        with self.assertRaisesRegex(KeyError, "1 adapter"):
+            target.load_growra_state_dict(partial)
+        self._assert_untouched(target)
+        target.load_growra_state_dict(partial, strict=False)
+        self.assertEqual([m.rank for m in target.growra_modules()], [2, 0])
+
+    def test_shape_mismatch_raises_before_loading(self):
+        """Adapter ``2`` of the state (20 -> 5) does not fit a 20 -> 6 layer:
+        ValueError, and adapter ``0``, which fits and comes first, is not
+        loaded either."""
+        target = get_growra_model(
+            nn.Sequential(_linear(10, 20), nn.ReLU(), _linear(20, 6))
+        )
+        with self.assertRaisesRegex(ValueError, "do not fit"):
+            target.load_growra_state_dict(self.state)
+        self._assert_untouched(target)
+
+    def test_dora_flag_without_magnitude_raises(self):
+        """``use_dora`` set without its ``magnitude`` is a malformed state."""
+        state = get_growra_model(
+            copy.deepcopy(self.base), use_dora=True
+        ).growra_state_dict()
+        del state["0.magnitude"]
+        target = self._target()
+        with self.assertRaisesRegex(KeyError, "magnitude"):
+            target.load_growra_state_dict(state)
+        self._assert_untouched(target)
+        self.assertFalse(any(m.use_dora for m in target.growra_modules()))
+
+    def test_dora_module_loaded_from_state_without_dora(self):
+        """A DoRA target keeps DoRA, with the magnitude ``m = ||W + s B A||``
+        (per output row) of the loaded weights. Then
+        ``m (W + s B A) / ||W + s B A|| = W + s B A``: the target computes the
+        source's output. A stale magnitude (``||W||``, from rank 0) would not.
+        """
+        target = self._target(use_dora=True)
+        target.load_growra_state_dict(self.state)
+        self.assertAllClose(target(self.x), self.source(self.x), atol=1e-5)
+        for m in target.growra_modules():
+            self.assertTrue(m.use_dora)
+            assert m.magnitude is not None
+            self.assertAllClose(
+                m.magnitude, (m.weight + m._delta_weight()).norm(dim=1), atol=1e-6
+            )
+
+    def test_linear_load_after_moving_to_cuda(self):
+        """Loading rank 2 into Linear adapters built on the CPU and moved to
+        CUDA: the new ranks are created on CUDA, where the weights are."""
+        if not torch.cuda.is_available():
+            self.skipTest("CUDA is not available")
+        base = nn.Sequential(
+            nn.Linear(10, 20, device="cpu"), nn.ReLU(), nn.Linear(20, 5, device="cpu")
+        )
+        base.load_state_dict(self.base.state_dict())
+        target = get_growra_model(base).to("cuda")
+        target.load_growra_state_dict(self.state)
+        for m in target.growra_modules():
+            self.assertEqual(m.rank, 2)
+            self.assertEqual(m.first_layer.weight.device.type, "cuda")
+            self.assertEqual(m.second_layer.weight.device.type, "cuda")
+        x = self.x.to("cuda")
+        self.assertAllClose(target(x), self.source.to("cuda")(x), atol=1e-6)
+
+
+# ===================== Bare layer as the model =====================
+
+
+class TestBareLayerModel(TestCase):
+    """A layer passed as the model itself cannot be replaced in a parent."""
+
+    def test_get_growra_model_refuses_a_bare_layer(self):
+        """The layer is refused and left without a child (no module cycle)."""
+        for layer in (_linear(4, 3), _conv2d(3, 4, kernel_size=3)):
+            with self.subTest(layer=type(layer).__name__):
+                with self.assertRaisesRegex(ValueError, "nn.Sequential"):
+                    get_growra_model(layer)
+                self.assertEqual(list(layer.children()), [])
+
+    def test_bare_layer_not_targeted_is_accepted(self):
+        """The check is on the layers to wrap: a filter that excludes the bare
+        layer gives a model without adapters, as for any model."""
+        model = get_growra_model(_linear(4, 3), target_modules=["head"])
+        self.assertEqual(model.growra_modules(), [])
+
+    def test_merge_all_growra_refuses_a_bare_adapter(self):
+        """An adapter cannot replace itself: use its ``merge`` method."""
+        adapter = GrowRALinear(_linear(4, 3), rank=2)
+        with self.assertRaisesRegex(ValueError, "merge"):
+            merge_all_growra(adapter)
+        self.assertIsInstance(adapter.merge(), nn.Linear)
 
 
 # ===================== extended_forward Tests =====================

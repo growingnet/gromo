@@ -709,14 +709,23 @@ class GrowRABlock(GrowingBlock):
             apply_extension=apply_extension,
         )
 
+    def _dora_magnitude(self) -> torch.Tensor:
+        """Row norms of ``W + ΔW``: the DoRA magnitude that leaves the output unchanged.
+
+        Returns
+        -------
+        torch.Tensor
+            Norm of each output row of the adapted weight, shape ``(out,)``.
+        """
+        with torch.no_grad():
+            return self._weight_norm(self.weight + self._delta_weight()).reshape(-1)
+
     def enable_dora(self) -> None:
         """Enable DoRA magnitude reparameterization."""
         if self.use_dora:
             return
         self.use_dora = True
-        with torch.no_grad():
-            magnitude = self._weight_norm(self.weight + self._delta_weight()).reshape(-1)
-        self.magnitude = nn.Parameter(magnitude.clone())
+        self.magnitude = nn.Parameter(self._dora_magnitude().clone())
 
     def reset_adapter(self) -> None:
         """Reset adapter to zero output."""
@@ -1005,6 +1014,8 @@ class GrowRAConv2d(GrowRABlock, Conv2dGrowingBlock):
     ValueError
         If ``conv`` uses ``groups > 1``. Grouped convolutions are not supported
         because the LoRA adapter assumes a standard (groups=1) weight layout.
+        Also if ``conv`` uses a ``padding_mode`` other than ``"zeros"``: the
+        adapter convolution, the DoRA path and :meth:`merge` pad with zeros.
     """
 
     def __init__(
@@ -1028,6 +1039,12 @@ class GrowRAConv2d(GrowRABlock, Conv2dGrowingBlock):
             raise ValueError(
                 f"GrowRAConv2d does not support grouped convolutions (groups={underlying.groups}). "
                 "The LoRA adapter assumes a standard (groups=1) convolution."
+            )
+        if underlying.padding_mode != "zeros":
+            raise ValueError(
+                "GrowRAConv2d only supports padding_mode='zeros' "
+                f"(got {underlying.padding_mode!r}): the adapter, the DoRA path "
+                "and merge() pad with zeros."
             )
         if device is None:
             device = underlying.weight.device
@@ -1231,8 +1248,11 @@ class GrowRAConv2d(GrowRABlock, Conv2dGrowingBlock):
     def merge(self) -> nn.Conv2d:
         """Merge adapter into the original convolution layer.
 
-        Note: merging is only exact when both A and B use the same
-        kernel_size, stride, padding, and dilation as the original.
+        With the identity activation between A and B (the default), the merge
+        is exact: A has the kernel size, stride, padding and dilation
+        of the original convolution and B is a 1x1 convolution, so ``B(A(x))``
+        is the convolution of ``x`` with the kernel ``B A`` (the 1x1 kernel of B
+        applied to the channels of the kernel of A).
 
         Returns
         -------
