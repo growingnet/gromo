@@ -1244,6 +1244,8 @@ class TestDoRALinear(TestCase):
         )
         lora.reset_computation()
         self.assertIsNotNone(lora.first_layer.extended_output_layer)
+        # The stored factor is 0 on a new block, which hides the extension.
+        lora.set_scaling_factor(1.0)
         with torch.no_grad():
             out_fwd = lora(x)
             out_ext = lora.extended_forward(x)
@@ -1278,6 +1280,8 @@ class TestDoRALinear(TestCase):
         )
         lora.reset_computation()
         self.assertIsNotNone(lora.first_layer.extended_output_layer)
+        # The stored factor is 0 on a new block, which hides the extension.
+        lora.set_scaling_factor(1.0)
         B_ext = lora.second_layer.extended_input_layer
         assert B_ext is not None
         # Amplify extension so norm drift is measurable
@@ -1453,6 +1457,8 @@ class TestDoRAConv2d(TestCase):
         )
         lora.reset_computation()
         self.assertIsNotNone(lora.first_layer.extended_output_layer)
+        # The stored factor is 0 on a new block, which hides the extension.
+        lora.set_scaling_factor(1.0)
         with torch.no_grad():
             out_fwd = lora(x)
             out_ext = lora.extended_forward(x)
@@ -1569,6 +1575,8 @@ class TestDoRAConv2d(TestCase):
         )
         lora.reset_computation()
         self.assertIsNotNone(lora.first_layer.extended_output_layer)
+        # The stored factor is 0 on a new block, which hides the extension.
+        lora.set_scaling_factor(1.0)
         B_ext = lora.second_layer.extended_input_layer
         assert B_ext is not None
         B_ext.weight.data *= 20.0
@@ -3480,3 +3488,133 @@ class TestApplyChangeGuards(TorchTestCase):
                     block.apply_change(extension_size=2, scaling_factor=1.0)
                 block.apply_change(scaling_factor=1.0)
                 self.assertEqual(block.rank, 4)
+
+
+class TestExtendedForwardPredictsApplyChange(TorchTestCase):
+    """``extended_forward`` gives the forward after ``apply_change``, DoRA or not.
+
+    ``set_scaling_factor(g)`` stores ``g**2`` as the scaling of the optimal
+    delta ``ΔB`` and ``g`` as those of the extensions ``A_e`` and ``B_e``.
+    ``apply_change(normalization=None)`` then replaces B by ``B - g**2 ΔB``
+    and appends the ranks ``(g A_e, g B_e)``.  With a constant scaling ``s``,
+    the adapter weight ``ΔW = s B A`` becomes ``ΔW' = ΔW + G``, where
+    ``G = s g**2 (B_e A_e - ΔB A)``.
+
+    - Without DoRA, the output is ``W x + ΔW' x`` (``GrowingBlock``).
+    - With DoRA, ``extended_forward`` gives ``m (W + ΔW + G) / ||W + ΔW||`` and
+      ``apply_change`` sets ``m' = m ||W + ΔW'|| / ||W + ΔW||``, so the forward
+      after the change, ``m' (W + ΔW') / ||W + ΔW'||``, is the same.
+
+    ``g = 0.7`` distinguishes ``g`` from ``g**2`` and ``s = 2`` a missing ``s``.
+    Rank 0 has no ``ΔB`` (the first ranks); rank 2 has one, with a random B so
+    that ``ΔW`` and the DoRA norm are not those of ``W``.  In train mode the
+    dropout masks of the two calls are the same (same seed).
+    """
+
+    gamma = 0.7
+
+    def _factories(self):
+        def linear(rank, use_dora, dropout):
+            layer = GrowRALinear(
+                _linear(8, 6), rank, scaling=2.0, dropout=dropout, use_dora=use_dora
+            )
+            return layer, _randn(32, 8)
+
+        def conv2d(rank, use_dora, dropout):
+            layer = GrowRAConv2d(
+                _conv2d(3, 5, kernel_size=3, padding=1),
+                rank,
+                scaling=2.0,
+                dropout=dropout,
+                use_dora=use_dora,
+            )
+            return layer, _randn(4, 3, 8, 8)
+
+        yield "linear", linear
+        yield "conv2d", conv2d
+
+    def _pending(self, factory, rank, use_dora, dropout=0.0):
+        """Block with a pending ΔB (rank > 0) and pending extensions."""
+        torch.manual_seed(0)
+        block, x = factory(rank, use_dora, dropout)
+        if rank > 0:
+            nn.init.normal_(block.second_layer.weight, std=0.3)
+        block.init_computation()
+        block.zero_grad()
+        torch.tanh(block(x)).sum().backward()
+        block.update_computation()
+        block.compute_optimal_updates(
+            maximum_added_neurons=3, use_projection=False, use_fisher=True
+        )
+        block.reset_computation()
+        self.assertTrue(block._has_pending_extensions(), "fixture: extensions")
+        has_delta = block.second_layer.optimal_delta_layer is not None
+        self.assertEqual(has_delta, rank > 0, "fixture: optimal delta")
+        block.set_scaling_factor(self.gamma)
+        return block, x
+
+    def _assert_prediction(self, block, x, normalization=None):
+        torch.manual_seed(1)
+        with torch.no_grad():
+            predicted = block.extended_forward(x)
+        block.apply_change(normalization=normalization)
+        torch.manual_seed(1)
+        with torch.no_grad():
+            after = block(x)
+        self.assertAllClose(after, predicted, atol=1e-5)
+
+    def test_matches_forward_after_apply_change(self):
+        for name, factory in self._factories():
+            for rank in (0, 2):
+                for use_dora in (False, True):
+                    for train in (False, True):
+                        with self.subTest(
+                            layer=name, rank=rank, use_dora=use_dora, train=train
+                        ):
+                            dropout = 0.3 if train else 0.0
+                            block, x = self._pending(factory, rank, use_dora, dropout)
+                            block.train(train)
+                            self._assert_prediction(block, x)
+
+    def test_matches_after_normalizing_first(self):
+        """``normalize_optimal_updates`` first: the prediction includes the
+        normalization, which ``apply_change`` then leaves unchanged."""
+        for name, factory in self._factories():
+            for use_dora in (False, True):
+                with self.subTest(layer=name, use_dora=use_dora):
+                    block, x = self._pending(factory, 2, use_dora)
+                    block.normalize_optimal_updates(normalization_type="growra")
+                    self._assert_prediction(block, x, normalization="growra")
+
+    def test_dora_magnitude_after_apply_change(self):
+        """``m' = m ||W + ΔW'|| / ||W + ΔW||`` row by row."""
+
+        def row_norms(block):
+            with torch.no_grad():
+                return (block.weight + block._delta_weight()).flatten(1).norm(dim=1)
+
+        for name, factory in self._factories():
+            with self.subTest(layer=name):
+                block, _ = self._pending(factory, 2, use_dora=True)
+                assert block.magnitude is not None
+                m = block.magnitude.detach().clone()
+                norm_before = row_norms(block)
+                block.apply_change(normalization=None)
+                expected = m * row_norms(block) / norm_before
+                self.assertAllClose(block.magnitude.detach(), expected, atol=1e-6)
+
+    def test_dora_needs_identity_activation(self):
+        """DoRA normalizes ``W + s B A``, which needs ``B ∘ A`` linear."""
+        layers = {
+            "linear": lambda **kw: GrowRALinear(_linear(8, 6), rank=2, **kw),
+            "conv2d": lambda **kw: GrowRAConv2d(_conv2d(3, 5, 3), rank=2, **kw),
+        }
+        for name, make in layers.items():
+            with self.subTest(layer=name):
+                with self.assertRaisesRegex(ValueError, "identity activation"):
+                    make(activation=nn.ReLU(), use_dora=True)
+                block = make(activation=nn.ReLU())
+                with self.assertRaisesRegex(ValueError, "identity activation"):
+                    block.enable_dora()
+                self.assertFalse(block.use_dora)
+                self.assertIsNone(block.magnitude)

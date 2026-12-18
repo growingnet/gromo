@@ -189,8 +189,9 @@ class GrowRABlock(GrowingBlock):
     Section A.5 rescale once instead of once per layer type.
 
     Subclasses provide ``__init__`` and the layer-type-specific weight handling
-    (``weight``, ``_weight_norm``, ``_delta_weight``, ``forward``, ``merge``, ...);
-    everything that only needs ``first_layer`` / ``second_layer`` lives here.
+    (``_compose``, ``_weight_norm``, ``_dora_output``, ``forward``, ``merge``,
+    ...); everything that only needs ``first_layer`` / ``second_layer`` lives
+    here.
     This is a base class, not a mixin, so that overrides of ``GrowingBlock``
     methods -- ``apply_change`` here, ``normalize_optimal_updates`` later -- are
     genuine overrides with compatible signatures rather than a second, unrelated
@@ -226,6 +227,7 @@ class GrowRABlock(GrowingBlock):
     use_dora: bool
     magnitude: nn.Parameter | None
     scaling_fn: Callable[[int], float]
+    _scaling: Scaling
     # The frozen original layer, which the subclasses also alias as ``self.linear``
     # / ``self.conv``.  Narrowed from ``GrowingBlock.downsample: nn.Module`` so
     # that ``weight`` and ``bias`` below resolve to real attributes instead of
@@ -279,6 +281,54 @@ class GrowRABlock(GrowingBlock):
         """
         raise NotImplementedError
 
+    def _compose(self, b_weight: torch.Tensor, a_weight: torch.Tensor) -> torch.Tensor:
+        """Return the weight of ``B ∘ A`` (no activation between them).
+
+        Parameters
+        ----------
+        b_weight : torch.Tensor
+            Weight of a layer like B, ``(fan_out, rank, ...)``.
+        a_weight : torch.Tensor
+            Weight of a layer like A, ``(rank, fan_in, ...)``.
+
+        Returns
+        -------
+        torch.Tensor
+            Weight with the shape of the wrapped layer's weight.
+
+        Raises
+        ------
+        NotImplementedError
+            Always; subclasses must provide the layer-type-specific product.
+        """
+        raise NotImplementedError
+
+    def _dora_output(
+        self, x: torch.Tensor, delta: torch.Tensor, norm: torch.Tensor
+    ) -> torch.Tensor:
+        """DoRA output for the weight ``W + delta``, rows scaled by ``m / norm``.
+
+        Parameters
+        ----------
+        x : torch.Tensor
+            Input of the layer.
+        delta : torch.Tensor
+            Change of the frozen weight ``W``.
+        norm : torch.Tensor
+            Row norms to divide by, as returned by ``_weight_norm``.
+
+        Returns
+        -------
+        torch.Tensor
+            Output of the layer.
+
+        Raises
+        ------
+        NotImplementedError
+            Always; subclasses must provide the layer-type-specific operation.
+        """
+        raise NotImplementedError
+
     def _delta_weight(self, detach_adapter: bool = False) -> torch.Tensor:
         """Return the adapter contribution ``scaling * B @ A`` as a weight delta.
 
@@ -291,13 +341,50 @@ class GrowRABlock(GrowingBlock):
         -------
         torch.Tensor
             Delta with the same shape as the wrapped layer's weight.
-
-        Raises
-        ------
-        NotImplementedError
-            Always; subclasses must provide the layer-type-specific product.
         """
-        raise NotImplementedError
+        if self.rank == 0:
+            return torch.zeros_like(self.weight)
+        a_weight = self.first_layer.weight
+        b_weight = self.second_layer.weight
+        if detach_adapter:
+            a_weight, b_weight = a_weight.detach(), b_weight.detach()
+        return self.scaling * self._compose(b_weight, a_weight)
+
+    def _growth_delta(self) -> torch.Tensor:
+        """Return the change of ``_delta_weight`` that ``apply_change`` would make.
+
+        With the stored scalings ``g_delta`` (``optimal_delta_scaling``),
+        ``g_B`` (``input_extension_scaling``) and ``g_A``
+        (``output_extension_scaling`` of A), ``apply_change`` replaces B by
+        ``B - g_delta ΔB`` and appends the ranks ``g_A A_e`` to A and
+        ``g_B B_e`` to B, so that ``B A`` becomes
+        ``B A - g_delta ΔB A + g_B g_A B_e A_e``.  This returns ``s`` times that
+        change, with ``s`` the scaling of ``Scaling.extended_forward``.  The
+        pending extensions are taken as they are: the normalization that
+        ``apply_change`` runs before the merge is not applied.
+
+        Returns
+        -------
+        torch.Tensor
+            Weight change, with the shape of the wrapped layer's weight (zeros
+            when nothing is pending).
+        """
+        change = torch.zeros_like(self.weight)
+        delta_layer = self.second_layer.optimal_delta_layer
+        if delta_layer is not None:
+            delta_b = self._extension_weight(delta_layer)
+            change = change - self.second_layer.optimal_delta_scaling * self._compose(
+                delta_b, self.first_layer.weight
+            )
+        if self._has_pending_extensions():
+            a_ext = self._extension_weight(self.first_layer.extended_output_layer)
+            b_ext = self._extension_weight(self.second_layer.extended_input_layer)
+            ext_scaling = (
+                self.second_layer.input_extension_scaling
+                * self.first_layer.output_extension_scaling
+            )
+            change = change + ext_scaling * self._compose(b_ext, a_ext)
+        return self._scaling.get_scaling(max(1, self.rank)) * change
 
     @staticmethod
     def _rank_norms(weight: torch.Tensor, rank_dim: int) -> torch.Tensor:
@@ -363,12 +450,13 @@ class GrowRABlock(GrowingBlock):
 
     @staticmethod
     def _extension_weight(layer: torch.nn.Module | None) -> torch.Tensor:
-        """Return an extension layer's weight tensor.
+        """Return the weight tensor of a pending layer.
 
         Parameters
         ----------
         layer : torch.nn.Module | None
-            ``extended_output_layer`` or ``extended_input_layer``.
+            ``extended_output_layer``, ``extended_input_layer`` or
+            ``optimal_delta_layer``.
 
         Returns
         -------
@@ -652,6 +740,12 @@ class GrowRABlock(GrowingBlock):
         the two keyword-only ones are GrowRA-specific and consumed here, the base
         method rejecting them.
 
+        With DoRA, the magnitude ``m`` is multiplied, row by row, by
+        ``||W + ΔW'|| / ||W + ΔW||``, where ``ΔW = s B A`` before the change and
+        ``ΔW'`` after.  The output becomes ``m (W + ΔW') / ||W + ΔW||``: the
+        change of the weight goes through linearly, with the current norm, as
+        ``extended_forward`` predicts.
+
         Parameters
         ----------
         extension_size : int | None
@@ -702,12 +796,56 @@ class GrowRABlock(GrowingBlock):
             and self._has_pending_extensions()
         ):
             self.normalize_optimal_updates(normalization_type=normalization)
+        norm_before = self._dora_magnitude() if self.use_dora else None
         super().apply_change(
             extension_size=extension_size,
             scaling_factor=scaling_factor,
             apply_delta=apply_delta,
             apply_extension=apply_extension,
         )
+        if norm_before is not None:
+            assert self.magnitude is not None
+            with torch.no_grad():
+                self.magnitude.mul_(self._dora_magnitude() / norm_before)
+
+    def extended_forward(
+        self,
+        x: torch.Tensor,
+        mask: dict | None = None,
+    ) -> torch.Tensor:
+        """Forward with the pending changes: the optimal delta and the new ranks.
+
+        Without DoRA, this is ``GrowingBlock.extended_forward``.  With DoRA,
+        the weight is ``W + ΔW + G``, where ``ΔW = s B A`` is the current
+        adapter and ``G`` the pending change (see ``_growth_delta``).  Its rows
+        are scaled by ``m / ||W + ΔW||``, the current norm and not that of the
+        new weight, so the output changes linearly with ``G``; ``apply_change``
+        rescales ``m`` to keep this output.
+
+        In both cases, when the scaling does not depend on the rank, the output
+        is the forward after ``apply_change(normalization=None)`` with the
+        stored scalings.  The default normalization of ``apply_change``
+        rescales the pending extensions before merging them: call
+        ``normalize_optimal_updates`` first for ``extended_forward`` to see the
+        normalized ranks.
+
+        Parameters
+        ----------
+        x : torch.Tensor
+            Input tensor.
+        mask : dict | None
+            Passed to ``GrowingBlock.extended_forward``, which does not use it.
+
+        Returns
+        -------
+        torch.Tensor
+            Output with the pending changes applied.
+        """
+        if not self.use_dora:
+            return super().extended_forward(x, mask)
+        delta = self._delta_weight()
+        norm = self._weight_norm(self.weight + delta).detach()
+        return self._dora_output(x, delta + self._growth_delta(), norm)
 
     def _dora_magnitude(self) -> torch.Tensor:
         """Row norms of ``W + ΔW``: the DoRA magnitude that leaves the output unchanged.
@@ -721,9 +859,25 @@ class GrowRABlock(GrowingBlock):
             return self._weight_norm(self.weight + self._delta_weight()).reshape(-1)
 
     def enable_dora(self) -> None:
-        """Enable DoRA magnitude reparameterization."""
+        """Enable DoRA magnitude reparameterization.
+
+        Raises
+        ------
+        ValueError
+            If the activation between A and B is not the identity.  DoRA
+            normalizes the rows of the weight ``W + s B A``, which only exists
+            when ``B ∘ A`` is linear.
+        """
         if self.use_dora:
             return
+        activation = self.first_layer.post_layer_function
+        if not isinstance(activation, nn.Identity):
+            raise ValueError(
+                f"{self.name}: DoRA needs the identity activation between A and B "
+                f"(got {activation}). It normalizes the rows of the weight "
+                f"W + s B A, which does not exist when an activation is applied "
+                f"between A and B."
+            )
         self.use_dora = True
         self.magnitude = nn.Parameter(self._dora_magnitude().clone())
 
@@ -774,7 +928,8 @@ class GrowRALinear(GrowRABlock, LinearGrowingBlock):
         Disabled (``p=0.0``) by default.
     use_dora : bool
         If ``True``, use DoRA-style magnitude reparameterization on top of the
-        adapter direction update.
+        adapter direction update.  Needs the identity ``activation``
+        (``ValueError`` otherwise).
     target_rank : int | None
         Target rank for the growing block.
     activation : torch.nn.Module | None
@@ -852,20 +1007,24 @@ class GrowRALinear(GrowRABlock, LinearGrowingBlock):
     def _weight_norm(self, weight: torch.Tensor) -> torch.Tensor:
         return weight.norm(dim=1, keepdim=True).clamp_min(torch.finfo(weight.dtype).eps)
 
-    def _delta_weight(self, detach_adapter: bool = False) -> torch.Tensor:
-        if self.rank == 0:
-            return torch.zeros_like(self.linear.weight)
-        A = (
-            self.first_layer.weight.detach()
-            if detach_adapter
-            else self.first_layer.weight
-        )
-        B = (
-            self.second_layer.weight.detach()
-            if detach_adapter
-            else self.second_layer.weight
-        )
-        return self.scaling * (B @ A)
+    def _compose(self, b_weight: torch.Tensor, a_weight: torch.Tensor) -> torch.Tensor:
+        return b_weight @ a_weight
+
+    def _dora_output(
+        self, x: torch.Tensor, delta: torch.Tensor, norm: torch.Tensor
+    ) -> torch.Tensor:
+        assert self.magnitude is not None
+        mns = self.magnitude / norm.squeeze(1)
+        if self.training and self.dropout.p > 0:
+            # PEFT parity: base path sees clean x; dropped input flows through
+            # the DoRA-scaled direction with a (mns - 1) * W0 correction on x_d.
+            x_d = self.dropout(x)
+            base_clean = F.linear(x, self.linear.weight, self.linear.bias)
+            base_dropped = F.linear(x_d, self.linear.weight)
+            delta_dropped = F.linear(x_d, delta)
+            return base_clean + (mns - 1) * base_dropped + mns * delta_dropped
+        eff_w = mns[:, None] * (self.linear.weight + delta)
+        return F.linear(x, eff_w, self.linear.bias)
 
     def _effective_weight(self) -> torch.Tensor:
         weight = self.linear.weight + self._delta_weight()
@@ -890,53 +1049,15 @@ class GrowRALinear(GrowRABlock, LinearGrowingBlock):
         if not self.use_dora:
             return super().forward(x)
         gathering = bool(self.first_layer.store_input)
-        assert self.magnitude is not None
         delta = self._delta_weight(detach_adapter=gathering)
-        weight = self.linear.weight + delta
-        mns = self.magnitude / self._weight_norm(weight).detach().squeeze(1)
-        if self.training and self.dropout.p > 0:
-            # PEFT parity: base path sees clean x; dropped input flows through
-            # the DoRA-scaled direction with a (mns - 1) * W0 correction on x_d.
-            x_d = self.dropout(x)
-            base_clean = F.linear(x, self.linear.weight, self.linear.bias)
-            base_dropped = F.linear(x_d, self.linear.weight)
-            delta_dropped = F.linear(x_d, delta)
-            out = base_clean + (mns - 1) * base_dropped + mns * delta_dropped
-        else:
-            eff_w = mns[:, None] * weight
-            out = F.linear(x, eff_w, self.linear.bias)
+        norm = self._weight_norm(self.linear.weight + delta).detach()
+        out = self._dora_output(x, delta, norm)
         if gathering:
             # x is detached so the shadow's backward does not reach the layer
             # input; only A/B get their gradients through this path.
             shadow = super().forward(x.detach())
             out = out + (shadow - shadow.detach())
         return out
-
-    def extended_forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Extended forward including computed optimal growth directions.
-
-        Parameters
-        ----------
-        x : torch.Tensor
-            Input tensor.
-
-        Returns
-        -------
-        torch.Tensor
-        """
-        if self.use_dora:
-            assert self.magnitude is not None
-            A_ext = self.first_layer.extended_output_layer
-            B_ext = self.second_layer.extended_input_layer
-            if A_ext is None or B_ext is None:
-                return F.linear(x, self._effective_weight(), self.linear.bias)
-            ext_scaling = self._scaling.get_scaling(max(1, self.rank))
-            W = self.linear.weight + self._delta_weight()
-            W_base_norm = self._weight_norm(W).detach()
-            W = W + ext_scaling * (B_ext.weight @ A_ext.weight)
-            W_dora = self.magnitude[:, None] * (W / W_base_norm)
-            return F.linear(x, W_dora, self.linear.bias)
-        return super().extended_forward(x)
 
     def merge(self) -> nn.Linear:
         """Merge adapter into the original layer.
@@ -997,7 +1118,8 @@ class GrowRAConv2d(GrowRABlock, Conv2dGrowingBlock):
         Disabled (``p=0.0``) by default.
     use_dora : bool
         If ``True``, use DoRA-style magnitude reparameterization on top of the
-        adapter direction update.
+        adapter direction update.  Needs the identity ``activation``
+        (``ValueError`` otherwise).
     target_rank : int | None
         Target rank for the growing block.
     activation : torch.nn.Module | None
@@ -1121,27 +1243,33 @@ class GrowRAConv2d(GrowRABlock, Conv2dGrowingBlock):
             .clamp_min(torch.finfo(weight.dtype).eps)[:, None, None]
         )
 
-    def _delta_weight(self, detach_adapter: bool = False) -> torch.Tensor:
+    def _compose(self, b_weight: torch.Tensor, a_weight: torch.Tensor) -> torch.Tensor:
+        assert b_weight.shape[-2:] == (1, 1), (
+            f"_compose assumes a 1x1 B kernel, got {b_weight.shape}"
+        )
+        product = b_weight.flatten(1) @ a_weight.flatten(1)
+        return product.view(b_weight.shape[0], *a_weight.shape[1:])
+
+    def _dora_output(
+        self, x: torch.Tensor, delta: torch.Tensor, norm: torch.Tensor
+    ) -> torch.Tensor:
+        assert self.magnitude is not None
         orig = self._conv_base()
-        if self.rank == 0:
-            return torch.zeros_like(orig.weight)
-        a_w = (
-            self.first_layer.weight.detach()
-            if detach_adapter
-            else self.first_layer.weight
+        conv_kw = dict(
+            stride=orig.stride,
+            padding=orig.padding,
+            dilation=orig.dilation,
+            groups=orig.groups,
         )
-        b_w = (
-            self.second_layer.weight.detach()
-            if detach_adapter
-            else self.second_layer.weight
-        )
-        assert b_w.shape[-2:] == (1, 1), (
-            f"_delta_weight assumes 1x1 B kernel, got {b_w.shape}"
-        )
-        b_mat = b_w.squeeze(-1).squeeze(-1)
-        a_flat = a_w.view(a_w.shape[0], -1)
-        delta_flat = b_mat @ a_flat
-        return self.scaling * delta_flat.view_as(orig.weight)
+        if self.training and self.dropout.p > 0:
+            x_d = self.dropout(x)
+            mns = self.magnitude.reshape(1, -1, 1, 1) / norm.reshape(1, -1, 1, 1)
+            base_clean = F.conv2d(x, orig.weight, orig.bias, **conv_kw)
+            base_dropped = F.conv2d(x_d, orig.weight, None, **conv_kw)
+            delta_dropped = F.conv2d(x_d, delta, None, **conv_kw)
+            return base_clean + (mns - 1) * base_dropped + mns * delta_dropped
+        eff_w = self.magnitude[:, None, None, None] * ((orig.weight + delta) / norm)
+        return F.conv2d(x, eff_w, orig.bias, **conv_kw)
 
     def _effective_weight(self) -> torch.Tensor:
         orig = self._conv_base()
@@ -1168,82 +1296,16 @@ class GrowRAConv2d(GrowRABlock, Conv2dGrowingBlock):
         """
         if not self.use_dora:
             return super().forward(x)
-        orig = self._conv_base()
         gathering = bool(self.first_layer.store_input)
-        assert self.magnitude is not None
         delta = self._delta_weight(detach_adapter=gathering)
-        weight = orig.weight + delta
-        norm = self._weight_norm(weight).detach()
-        conv_kw = dict(
-            stride=orig.stride,
-            padding=orig.padding,
-            dilation=orig.dilation,
-            groups=orig.groups,
-        )
-        if self.training and self.dropout.p > 0:
-            x_d = self.dropout(x)
-            mns = self.magnitude.reshape(1, -1, 1, 1) / norm.reshape(1, -1, 1, 1)
-            base_clean = F.conv2d(x, orig.weight, orig.bias, **conv_kw)
-            base_dropped = F.conv2d(x_d, orig.weight, None, **conv_kw)
-            delta_dropped = F.conv2d(x_d, delta, None, **conv_kw)
-            out = base_clean + (mns - 1) * base_dropped + mns * delta_dropped
-        else:
-            eff_w = self.magnitude[:, None, None, None] * (weight / norm)
-            out = F.conv2d(x, eff_w, orig.bias, **conv_kw)
+        norm = self._weight_norm(self._conv_base().weight + delta).detach()
+        out = self._dora_output(x, delta, norm)
         if gathering:
             # x is detached so the shadow's backward does not reach the layer
             # input; only A/B get their gradients through this path.
             shadow = super().forward(x.detach())
             out = out + (shadow - shadow.detach())
         return out
-
-    def extended_forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Extended forward including computed optimal growth directions.
-
-        Parameters
-        ----------
-        x : torch.Tensor
-            Input tensor.
-
-        Returns
-        -------
-        torch.Tensor
-        """
-        if self.use_dora:
-            assert self.magnitude is not None
-            orig = self._conv_base()
-            A_ext = self.first_layer.extended_output_layer
-            B_ext = self.second_layer.extended_input_layer
-            if A_ext is None or B_ext is None:
-                return F.conv2d(
-                    x,
-                    self._effective_weight(),
-                    orig.bias,
-                    orig.stride,
-                    orig.padding,
-                    orig.dilation,
-                    orig.groups,
-                )
-            ext_scaling = self._scaling.get_scaling(max(1, self.rank))
-            W = orig.weight + self._delta_weight()
-            W_base_norm = self._weight_norm(W).detach()
-            assert B_ext.weight.shape[-2:] == (1, 1), (
-                f"B_ext kernel must be 1x1, got {B_ext.weight.shape}"
-            )
-            b_ext_mat = B_ext.weight.squeeze(-1).squeeze(-1)
-            a_ext_flat = A_ext.weight.view(A_ext.weight.shape[0], -1)
-            W = W + ext_scaling * (b_ext_mat @ a_ext_flat).view_as(orig.weight)
-            W_dora = self.magnitude[:, None, None, None] * (W / W_base_norm)
-            return F.conv2d(
-                x,
-                W_dora,
-                orig.bias,
-                orig.stride,
-                orig.padding,
-                orig.dilation,
-                orig.groups,
-            )
-        return super().extended_forward(x)
 
     def merge(self) -> nn.Conv2d:
         """Merge adapter into the original convolution layer.
