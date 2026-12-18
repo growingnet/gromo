@@ -280,7 +280,7 @@ model = GrowingMLP(
     out_features=out_features,
     hidden_size=hidden_size,
     number_hidden_layers=number_hidden_layers,
-    activation=torch.nn.GELU(), #GELU is used here because ReLU would not work with Gradmax.
+    activation=torch.nn.GELU(),  # GELU is used here because ReLU would not work with Gradmax.
     use_bias=True,
     device=device,
 )
@@ -344,7 +344,9 @@ for growth_step in range(growth_steps):
     )
     test_loss, _ = evaluate_model(model, test_loader, criterion, device=device)
     current_step = (growth_step + 1) * (intermediate_epochs + 1)
-    print(f"[GRO] step {current_step}, gradmax scale: {scale:.1f}, test loss: {test_loss:.4f}")
+    print(
+        f"[GRO] step {current_step}, gradmax scale: {scale:.1f}, test loss: {test_loss:.4f}"
+    )
     last_loss = test_loss
     history["step"].append(current_step)
     history["test_loss"].append(test_loss)
