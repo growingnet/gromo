@@ -1,0 +1,786 @@
+<!DOCTYPE html>
+
+
+<html lang="en" data-content_root="../" data-theme="light">
+
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="gromo icon" sizes="300x168" href="../_static/gromo_small.png" type="image/png">
+    <title>GradMax tutorial &#8212; GroMo 0.3.0.dev0 documentation</title>
+  
+  
+  
+  <script data-cfasync="false">
+    document.documentElement.dataset.mode = localStorage.getItem("mode") || "light";
+    document.documentElement.dataset.theme = localStorage.getItem("theme") || "light";
+  </script>
+  <!--
+    this give us a css class that will be invisible only if js is disabled
+  -->
+  <noscript>
+    <style>
+      .pst-js-only { display: none !important; }
+
+    </style>
+  </noscript>
+  
+  <!-- Loaded before other Sphinx assets -->
+  <link href="../_static/styles/theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
+<link href="../_static/styles/pydata-sphinx-theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
+
+    <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=03e43079" />
+    <link rel="stylesheet" type="text/css" href="../_static/copybutton.css?v=76b2166b" />
+    <link rel="stylesheet" type="text/css" href="../_static/sg_gallery.css?v=c83e6b79" />
+    <link rel="stylesheet" type="text/css" href="../_static/sg_gallery-binder.css?v=f4aeca0c" />
+    <link rel="stylesheet" type="text/css" href="../_static/sg_gallery-dataframe.css?v=2082cf3c" />
+    <link rel="stylesheet" type="text/css" href="../_static/sg_gallery-rendered-html.css?v=1277b6f3" />
+    <link rel="stylesheet" type="text/css" href="../_static/sphinx-design.min.css?v=6a604523" />
+    <link rel="stylesheet" type="text/css" href="../_static/css/custom.css?v=7c1988a6" />
+  
+  <!-- So that users can add custom icons -->
+  <script defer src="../_static/scripts/fontawesome.js?digest=635c5482e65e7b04ff08"></script>
+  <!-- Pre-loaded scripts that we'll load fully later -->
+  <link rel="preload" as="script" href="../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
+<link rel="preload" as="script" href="../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
+
+    <script src="../_static/jquery.js?v=5d32c60e"></script>
+    <script src="../_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+    <script src="../_static/documentation_options.js?v=551810a8"></script>
+    <script src="../_static/doctools.js?v=fd6eb6e6"></script>
+    <script src="../_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <script src="../_static/clipboard.min.js?v=a7894cd8"></script>
+    <script src="../_static/copybutton.js?v=f281be69"></script>
+    <script src="../_static/sg-tags.js?v=d80f6fa4"></script>
+    <script data-sd-tabs-storage-prefix="sphinx-design-tab-id-" src="../_static/design-tabs.js?v=fcb327ea"></script>
+    <script>
+                window.dataLayer = window.dataLayer || [];
+                function gtag(){ dataLayer.push(arguments); }
+                gtag('consent', 'default', {
+                    'ad_storage': 'denied',
+                    'ad_user_data': 'denied',
+                    'ad_personalization': 'denied',
+                    'analytics_storage': 'denied'
+                });
+            </script>
+    <script async="async" src="https://www.googletagmanager.com/gtag/js?id=XXXX"></script>
+    <script>
+                window.dataLayer = window.dataLayer || [];
+                function gtag(){dataLayer.push(arguments);}
+                gtag('js', new Date());
+                gtag('config', 'XXXX');
+            </script>
+    <script defer="defer" src="https://cdn.mathjax.org/mathjax/latest/MathJax.js?config=TeX-AMS-MML_HTMLorMML"></script>
+    <script>DOCUMENTATION_OPTIONS.pagename = 'auto_examples/plot_growing_gradmax_tutorial';</script>
+    <script>DOCUMENTATION_OPTIONS.search_as_you_type = false;</script>
+    <link rel="index" title="Index" href="../genindex.html" />
+    <link rel="search" title="Search" href="../search.html" />
+    <link rel="next" title="GrowingGraphNetwork tutorial" href="plot_growing_graph_tutorial.html" />
+    <link rel="prev" title="GrowingContainer tutorial" href="plot_growing_container_tutorial.html" />
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <meta name="color-scheme" content="light dark"/>
+  <meta name="docsearch:language" content="en"/>
+  <meta name="docsearch:version" content="0.3.0.dev0" />
+  
+    
+    <script src="../_static/searchtools.js"></script>
+    <script src="../_static/language_data.js"></script>
+    <script src="../searchindex.js"></script>
+  
+  </head>
+  <body data-default-mode="light">
+  
+  
+  <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
+
+  
+  <div id="pst-scroll-pixel-helper"></div>
+  
+  <button type="button" class="btn rounded-pill" id="pst-back-to-top">
+    <i class="fa-solid fa-arrow-up"></i>Back to top</button>
+  
+  
+  
+  
+  <dialog id="pst-search-dialog">
+    
+<form class="bd-search d-flex align-items-center"
+      action="../search.html"
+      method="get">
+  <i class="fa-solid fa-magnifying-glass"></i>
+  <input type="search"
+         class="form-control"
+         name="q"
+         placeholder="Search the docs ..."
+         aria-label="Search the docs ..."
+         autocomplete="off"
+         autocorrect="off"
+         autocapitalize="off"
+         spellcheck="false"/>
+  <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd>K</kbd></span>
+</form>
+  </dialog>
+
+  <div class="pst-async-banner-revealer d-none">
+  <aside id="bd-header-version-warning" class="d-none d-print-none" aria-label="Version warning"></aside>
+</div>
+
+  
+    <header id="pst-header" class="bd-header navbar navbar-expand-lg bd-navbar d-print-none">
+<div class="bd-header__inner bd-page-width">
+  <button type="button" class="pst-navbar-icon sidebar-toggle primary-toggle" aria-label="Site navigation" aria-expanded="false" aria-controls="pst-primary-sidebar-modal">
+    <span class="fa-solid fa-bars"></span>
+  </button>
+  
+  
+  <div class="col-lg-3 navbar-header-items__start">
+    
+      <div class="navbar-item">
+
+  
+    
+  
+
+<a class="navbar-brand logo" href="../index.html">
+  
+  
+  
+  
+  
+    
+    
+    
+    <img src="../_static/logo_bg_white_small.png" class="logo__image only-light" alt="GroMo 0.3.0.dev0 documentation - Home"/>
+    <img src="../_static/logo_bg_white_small.png" class="logo__image only-dark pst-js-only" alt="GroMo 0.3.0.dev0 documentation - Home"/>
+  
+  
+</a></div>
+    
+  </div>
+  
+  <div class="col-lg-9 navbar-header-items">
+    
+    <div class="me-auto navbar-header-items__center">
+      
+        <div class="navbar-item">
+<nav>
+  <ul class="bd-navbar-elements navbar-nav">
+    
+<li class="nav-item current active">
+  <a class="nav-link nav-internal" href="index.html">
+    Gallery
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../api.html">
+    API reference
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../whats_new.html">
+    Release notes
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../tech_notes.html">
+    Technical notes
+  </a>
+</li>
+
+  </ul>
+</nav></div>
+      
+    </div>
+    
+    
+    <div class="navbar-header-items__end">
+      
+        <div class="navbar-item navbar-persistent--container">
+          
+
+<button type="button" class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+ <i class="fa-solid fa-magnifying-glass"></i>
+ <span class="search-button__default-text">Search</span>
+ <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
+</button>
+        </div>
+      
+      
+        <div class="navbar-item">
+
+<div class="theme-switch-container dropdown pst-js-only" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Color mode">
+  <button type="button" class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
+    <i class="theme-switch fa-solid fa-sun fa-lg" data-mode="light" title="Light"></i>
+    <i class="theme-switch fa-solid fa-moon fa-lg" data-mode="dark" title="Dark"></i>
+    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg" data-mode="auto" title="System Settings"></i>
+  </button>
+  <ul class="dropdown-menu dropdown-menu-end">
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg me-1"></i>System Settings</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg me-1"></i>Light</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg me-1"></i>Dark</button></li>
+  </ul>
+</div></div>
+      
+    </div>
+    
+  </div>
+  
+  
+    <div class="navbar-persistent--mobile">
+
+<button type="button" class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+ <i class="fa-solid fa-magnifying-glass"></i>
+ <span class="search-button__default-text">Search</span>
+ <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
+</button>
+    </div>
+  
+
+  
+    <button type="button" class="pst-navbar-icon sidebar-toggle secondary-toggle" aria-label="On this page" aria-expanded="false" aria-controls="pst-secondary-sidebar-modal">
+      <span class="fa-solid fa-outdent"></span>
+    </button>
+  
+</div>
+
+    </header>
+  
+
+  <div class="bd-container">
+    <div class="bd-container__inner bd-page-width">
+      
+      
+      
+      <dialog id="pst-primary-sidebar-modal" tabindex="-1"></dialog>
+      <div id="pst-primary-sidebar" class="bd-sidebar-primary bd-sidebar">
+        
+
+  
+  <div class="sidebar-header-items sidebar-primary__section">
+    
+    
+      <div class="sidebar-header-items__center">
+        
+          
+          
+            <div class="navbar-item">
+<nav>
+  <ul class="bd-navbar-elements navbar-nav">
+    
+<li class="nav-item current active">
+  <a class="nav-link nav-internal" href="index.html">
+    Gallery
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../api.html">
+    API reference
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../whats_new.html">
+    Release notes
+  </a>
+</li>
+
+
+<li class="nav-item ">
+  <a class="nav-link nav-internal" href="../tech_notes.html">
+    Technical notes
+  </a>
+</li>
+
+  </ul>
+</nav></div>
+          
+        
+      </div>
+    
+    
+    
+      <div class="sidebar-header-items__end">
+        
+          <div class="navbar-item">
+
+<div class="theme-switch-container dropdown pst-js-only" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Color mode">
+  <button type="button" class="btn btn-sm nav-link pst-navbar-icon theme-switch-button dropdown-toggle" aria-label="Color mode" data-bs-toggle="dropdown">
+    <i class="theme-switch fa-solid fa-sun fa-lg" data-mode="light" title="Light"></i>
+    <i class="theme-switch fa-solid fa-moon fa-lg" data-mode="dark" title="Dark"></i>
+    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg" data-mode="auto" title="System Settings"></i>
+  </button>
+  <ul class="dropdown-menu dropdown-menu-end">
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="auto"><i class="fa-solid fa-circle-half-stroke fa-lg me-1"></i>System Settings</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="light"><i class="fa-solid fa-sun fa-lg me-1"></i>Light</button></li>
+    <li><button type="button" class="dropdown-item d-flex align-items-center theme-change-button" data-mode="dark"><i class="fa-solid fa-moon fa-lg me-1"></i>Dark</button></li>
+  </ul>
+</div></div>
+        
+      </div>
+    
+  </div>
+  
+    <div class="sidebar-primary-items__start sidebar-primary__section">
+        <div class="sidebar-primary-item pst-sidebar-collapse"><button type="button" id="pst-collapse-sidebar-button" aria-expanded="true" aria-controls="pst-primary-sidebar">
+  <svg class="pst-icon" role="img" aria-hidden="true" focusable="false" viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg">
+    <path fill="currentColor" d="M3 15.5C2.36232 15.5 1.74874 15.2564 1.28478 14.8189C0.820828 14.3815 0.541576 13.7832 0.504167 13.1467L0.5 13L0.5 3C0.499965 2.36232 0.743605 1.74874 1.18107 1.28478C1.61854 0.820828 2.21676 0.541576 2.85333 0.504167L3 0.5L13 0.5C13.6377 0.499965 14.2513 0.743605 14.7152 1.18107C15.1792 1.61854 15.4584 2.21676 15.4958 2.85333L15.5 3L15.5 13C15.5 13.6377 15.2564 14.2513 14.8189 14.7152C14.3815 15.1792 13.7832 15.4584 13.1467 15.4958L13 15.5L3 15.5ZM3 13.8333L10.5 13.8333L10.5 2.16667L3 2.16667C2.79589 2.16669 2.59889 2.24163 2.44636 2.37726C2.29383 2.5129 2.19638 2.69979 2.1725 2.9025L2.16667 3L2.16667 13C2.16669 13.2041 2.24163 13.4011 2.37726 13.5536C2.5129 13.7062 2.69979 13.8036 2.9025 13.8275L3 13.8333ZM6.65583 10.325L6.5775 10.2558L4.91083 8.58917C4.76735 8.44567 4.68116 8.25476 4.66843 8.05223C4.65569 7.84971 4.71729 7.6495 4.84167 7.48917L4.91083 7.41083L6.5775 5.74417C6.72747 5.59471 6.9287 5.50794 7.14032 5.50148C7.35194 5.49502 7.55809 5.56935 7.7169 5.70937C7.8757 5.8494 7.97525 6.04463 7.99533 6.25539C8.01541 6.46616 7.95451 6.67667 7.825 6.84417L7.75583 6.9225L6.67917 8L7.75583 9.0775C7.89931 9.22099 7.98551 9.41191 7.99824 9.61443C8.01097 9.81695 7.94938 10.0172 7.825 10.1775L7.75583 10.2558C7.61234 10.3993 7.42142 10.4855 7.2189 10.4982C7.01638 10.511 6.81617 10.4494 6.65583 10.325Z"/>
+  </svg>
+  <span class="pst-collapse-sidebar-label">Collapse Sidebar</span>
+  <span class="pst-expand-sidebar-label">Expand Sidebar</span>
+</button></div>
+        <div class="sidebar-primary-item">
+
+<nav class="bd-docs-nav bd-links"
+     aria-label="Section Navigation">
+  <p class="bd-links__title" role="heading" aria-level="1">Section Navigation</p>
+  <div class="bd-toc-item navbar-nav"><ul class="current nav bd-sidenav">
+<li class="toctree-l1"><a class="reference internal" href="plot_growing_container_tutorial.html">GrowingContainer tutorial</a></li>
+<li class="toctree-l1 current active"><a aria-current="page" class="current reference internal" href="#">GradMax tutorial</a></li>
+<li class="toctree-l1"><a class="reference internal" href="plot_growing_graph_tutorial.html">GrowingGraphNetwork tutorial</a></li>
+<li class="toctree-l1"><a class="reference internal" href="plot_growing_module_tutorial.html">GroMo tutorial</a></li>
+</ul>
+</div>
+</nav></div>
+    </div>
+  
+  
+  <div class="sidebar-primary-items__end sidebar-primary__section">
+      <div class="sidebar-primary-item">
+<div id="ethical-ad-placement"
+      class="flat"
+      data-ea-publisher="readthedocs"
+      data-ea-type="readthedocs-sidebar"
+      data-ea-manual="true">
+</div></div>
+  </div>
+
+
+      </div>
+      
+      <main id="main-content" class="bd-main" role="main">
+        
+        
+          <div class="bd-content">
+            <div class="bd-article-container">
+              
+              <div class="bd-header-article d-print-none">
+<div class="header-article-items header-article__inner">
+  
+    <div class="header-article-items__start">
+      
+        <div class="header-article-item">
+
+<nav aria-label="Breadcrumb" class="d-print-none">
+  <ul class="bd-breadcrumbs">
+    
+    <li class="breadcrumb-item breadcrumb-home">
+      <a href="../index.html" class="nav-link" aria-label="Home">
+        <i class="fa-solid fa-house"></i>
+      </a>
+    </li>
+    
+    <li class="breadcrumb-item"><a href="index.html" class="nav-link">Examples</a></li>
+    
+    <li class="breadcrumb-item active" aria-current="page"><span class="ellipsis">GradMax tutorial</span></li>
+  </ul>
+</nav>
+</div>
+      
+    </div>
+  
+  
+</div>
+</div>
+              
+              
+              
+                
+<div id="searchbox"></div>
+                <article class="bd-article">
+                  
+  <div class="sphx-glr-download-link-note admonition note">
+<p class="admonition-title">Note</p>
+<p><a class="reference internal" href="#sphx-glr-download-auto-examples-plot-growing-gradmax-tutorial-py"><span class="std std-ref">Go to the end</span></a>
+to download the full example code.</p>
+</div>
+<section class="sphx-glr-example-title" id="gradmax-tutorial">
+<span id="sphx-glr-auto-examples-plot-growing-gradmax-tutorial-py"></span><h1>GradMax tutorial<a class="headerlink" href="#gradmax-tutorial" title="Link to this heading">#</a></h1>
+<p>This tutorial shows how to perform a GradMax <a class="footnote-reference brackets" href="#id3" id="id1" role="doc-noteref"><span class="fn-bracket">[</span>1<span class="fn-bracket">]</span></a> growth step with GroMo. It
+assumes that you know the <a class="reference internal" href="plot_growing_container_tutorial.html#sphx-glr-auto-examples-plot-growing-container-tutorial-py"><span class="std std-ref">GrowingContainer tutorial</span></a>: we reuse its data
+and replace its growth function <code class="docutils literal notranslate"><span class="pre">grow</span></code>.</p>
+<section id="gradmax">
+<h2>GradMax<a class="headerlink" href="#gradmax" title="Link to this heading">#</a></h2>
+<p>Consider a hidden layer between the weights <span class="math notranslate nohighlight">\(W_\ell\)</span> and
+<span class="math notranslate nohighlight">\(W_{\ell+1}\)</span>:</p>
+<div class="math notranslate nohighlight">
+\[h_\ell = \sigma(W_\ell h_{\ell-1}), \qquad z_{\ell+1} = W_{\ell+1} h_\ell,\]</div>
+<p>where biases are included by appending a constant 1 to <span class="math notranslate nohighlight">\(h_{\ell-1}\)</span>.
+Adding <span class="math notranslate nohighlight">\(k\)</span> neurons to this layer appends <span class="math notranslate nohighlight">\(k\)</span> rows <span class="math notranslate nohighlight">\(\alpha\)</span> to
+<span class="math notranslate nohighlight">\(W_\ell\)</span> (the fan-in weights of the new neurons) and <span class="math notranslate nohighlight">\(k\)</span> columns
+<span class="math notranslate nohighlight">\(\omega\)</span> to <span class="math notranslate nohighlight">\(W_{\ell+1}\)</span> (their fan-out weights). GradMax chooses
+them in three steps:</p>
+<ol class="arabic">
+<li><p><span class="math notranslate nohighlight">\(\alpha = 0\)</span>. As <span class="math notranslate nohighlight">\(\sigma(0) = 0\)</span>, the new neurons output zero:
+the function of the network is unchanged.</p></li>
+<li><p><span class="math notranslate nohighlight">\(\omega\)</span> maximizes the norm of the gradient of the loss <span class="math notranslate nohighlight">\(L\)</span> with
+respect to <span class="math notranslate nohighlight">\(\alpha\)</span>, so that the next gradient steps train the new
+neurons fast. At <span class="math notranslate nohighlight">\(\alpha = 0\)</span>, this gradient is
+<span class="math notranslate nohighlight">\(\nabla_\alpha L = \sigma'(0)\, \omega^\top M\)</span> with
+<span class="math notranslate nohighlight">\(M = \mathbb{E}\left[\nabla_{z_{\ell+1}} L \; h_{\ell-1}^\top\right]\)</span>,
+and</p>
+<div class="math notranslate nohighlight">
+\[\max_{\omega^\top \omega = I_k} \|\omega^\top M\|_F\]</div>
+<p>is reached at <span class="math notranslate nohighlight">\(\omega = (u_1, \dots, u_k)\)</span>, the top <span class="math notranslate nohighlight">\(k\)</span> left
+singular vectors of <span class="math notranslate nohighlight">\(M\)</span>.</p>
+</li>
+<li><p>Each column of <span class="math notranslate nohighlight">\(\omega\)</span> is rescaled to norm <span class="math notranslate nohighlight">\(c\)</span>, the mean norm
+of the fan-out weights of the existing neurons times a scale <span class="math notranslate nohighlight">\(s\)</span> (the
+paper uses <span class="math notranslate nohighlight">\(s = 0.5\)</span>).</p></li>
+</ol>
+<p>The activation function must satisfy <span class="math notranslate nohighlight">\(\sigma(0) = 0\)</span> (step 1) and
+<span class="math notranslate nohighlight">\(\sigma'(0) \neq 0\)</span>, otherwise <span class="math notranslate nohighlight">\(\nabla_\alpha L = 0\)</span> and the new
+neurons never train. We use GELU (<span class="math notranslate nohighlight">\(\sigma'(0) = 1/2\)</span>). ReLU does not
+work, as PyTorch sets <span class="math notranslate nohighlight">\(\mathrm{ReLU}'(0) = 0\)</span>.</p>
+</section>
+<section id="gradmax-in-gromo">
+<h2>GradMax in GroMo<a class="headerlink" href="#gradmax-in-gromo" title="Link to this heading">#</a></h2>
+<p>GradMax corresponds to the following options of <code class="docutils literal notranslate"><span class="pre">compute_optimal_updates</span></code>,
+whose default values are close to the TINY method <a class="footnote-reference brackets" href="#id4" id="id2" role="doc-noteref"><span class="fn-bracket">[</span>2<span class="fn-bracket">]</span></a>:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">alpha_zero=True</span></code>: <span class="math notranslate nohighlight">\(\alpha = 0\)</span> (step 1);</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">use_projection=False</span></code>: decompose <span class="math notranslate nohighlight">\(M\)</span> itself, not the part of
+<span class="math notranslate nohighlight">\(M\)</span> that the best update of the existing weights <span class="math notranslate nohighlight">\(W_{\ell+1}\)</span>
+does not already provide;</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">use_covariance=False</span></code>: decompose <span class="math notranslate nohighlight">\(M\)</span>, not <span class="math notranslate nohighlight">\(M S^{-1/2}\)</span> with
+<span class="math notranslate nohighlight">\(S = \mathbb{E}[h_{\ell-1} h_{\ell-1}^\top]\)</span>, i.e. measure
+<span class="math notranslate nohighlight">\(\nabla_\alpha L\)</span> with the Euclidean norm rather than with a norm
+weighted by <span class="math notranslate nohighlight">\(S^{-1}\)</span>;</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">compute_delta=False</span></code>: do not update the existing weights;</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">ignore_singular_values=True</span></code>: do not multiply <span class="math notranslate nohighlight">\(u_i\)</span> by
+<span class="math notranslate nohighlight">\(\sqrt{\sigma_i}\)</span>. Step 3 sets the norm of <span class="math notranslate nohighlight">\(\omega\)</span> anyway; this
+option only changes GroMo’s estimate of the loss decrease.</p></li>
+</ul>
+<p>Step 3 is <code class="docutils literal notranslate"><span class="pre">normalize_optimal_updates</span></code> with
+<code class="docutils literal notranslate"><span class="pre">normalization_type=&quot;gradmax_normalization&quot;</span></code>.</p>
+<p>Finally, unlike in the GrowingContainer tutorial, there is no line search on the
+scaling factor: as <span class="math notranslate nohighlight">\(\alpha = 0\)</span>, the loss does not depend on it.</p>
+<aside class="footnote-list brackets">
+<aside class="footnote brackets" id="id3" role="doc-footnote">
+<span class="label"><span class="fn-bracket">[</span><a role="doc-backlink" href="#id1">1</a><span class="fn-bracket">]</span></span>
+<p>Evci, U., van Merriënboer, B., Unterthiner, T., Vladymyrov, M., and
+Pedregosa, F. (2022). GradMax: Growing Neural Networks using Gradient
+Information. International Conference on Learning Representations.</p>
+</aside>
+<aside class="footnote brackets" id="id4" role="doc-footnote">
+<span class="label"><span class="fn-bracket">[</span><a role="doc-backlink" href="#id2">2</a><span class="fn-bracket">]</span></span>
+<p>Verbockhaven, M., Rudkiewicz, T., Chevallier, S., and Charpiat, G.
+(2024). Growing tiny networks: Spotting expressivity bottlenecks and fixing
+them optimally. Transactions on Machine Learning Research.</p>
+</aside>
+</aside>
+<div class="highlight-Python notranslate"><div class="highlight"><pre><span class="kn">import</span><span class="w"> </span><span class="nn">matplotlib</span><span class="nn">.</span><span class="nn">pyplot</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">plt</span><span class="w">
+</span><span class="kn">import</span><span class="w"> </span><span class="nn">torch</span><span class="w">
+</span><span class="kn">import</span><span class="w"> </span><span class="nn">torch</span><span class="nn">.</span><span class="nn">utils</span><span class="nn">.</span><span class="nn">data</span><span class="w">
+</span><span class="kn">from</span><span class="w"> </span><span class="nn">helpers</span><span class="nn">.</span><span class="nn">synthetic_data</span><span class="w"> </span><span class="kn">import</span> <a class="sphx-glr-backref-module-typing sphx-glr-backref-type-py-class reference external" href="https://docs.python.org/3/library/typing.html#typing.Generic" title="typing.Generic"><span class="n">MultiSinDataloader</span></a><span class="w">
+</span><span class="w">
+</span><span class="kn">from</span><span class="w"> </span><span class="nn">gromo</span><span class="nn">.</span><span class="nn">containers</span><span class="nn">.</span><span class="nn">growing_mlp</span><span class="w"> </span><span class="kn">import</span> <span class="n">GrowingMLP</span><span class="w">
+</span><span class="kn">from</span><span class="w"> </span><span class="nn">gromo</span><span class="nn">.</span><span class="nn">modules</span><span class="nn">.</span><span class="nn">growing_module</span><span class="w"> </span><span class="kn">import</span> <a class="sphx-glr-backref-module-gromo-modules-growing_module sphx-glr-backref-type-py-class reference internal" href="../generated/gromo.modules.growing_module.GrowingModule.html#gromo.modules.growing_module.GrowingModule" title="gromo.modules.growing_module.GrowingModule"><span class="n">GrowingModule</span></a><span class="w">
+</span><span class="kn">from</span><span class="w"> </span><span class="nn">gromo</span><span class="nn">.</span><span class="nn">modules</span><span class="nn">.</span><span class="nn">linear_growing_module</span><span class="w"> </span><span class="kn">import</span> <a class="sphx-glr-backref-module-gromo-modules-linear_growing_module sphx-glr-backref-type-py-class reference internal" href="../generated/gromo.modules.linear_growing_module.LinearGrowingModule.html#gromo.modules.linear_growing_module.LinearGrowingModule" title="gromo.modules.linear_growing_module.LinearGrowingModule"><span class="n">LinearGrowingModule</span></a><span class="w">
+</span><span class="kn">from</span><span class="w"> </span><span class="nn">gromo</span><span class="nn">.</span><span class="nn">utils</span><span class="nn">.</span><span class="nn">training_utils</span><span class="w"> </span><span class="kn">import</span> <span class="n">compute_statistics</span><span class="w">
+</span><span class="kn">from</span><span class="w"> </span><span class="nn">gromo</span><span class="nn">.</span><span class="nn">utils</span><span class="nn">.</span><span class="nn">utils</span><span class="w"> </span><span class="kn">import</span> <span class="n">global_device</span><span class="w">
+</span><span class="w">
+</span><span class="w">
+</span><span class="n">device</span> <span class="o">=</span> <span class="n">global_device</span><span class="p">(</span><span class="p">)</span><span class="w">
+</span><span class="n">_</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">manual_seed</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span><span class="w">
+</span></pre></div></div>
+</section>
+<section id="data-and-model">
+<h2>Data and model<a class="headerlink" href="#data-and-model" title="Link to this heading">#</a></h2>
+<p>The data are those of the GrowingContainer tutorial. The model has a single
+hidden layer of 2 neurons, the one we grow, with a GELU activation.</p>
+<div class="highlight-Python notranslate"><div class="highlight"><pre><a class="sphx-glr-backref-module-builtins sphx-glr-backref-type-py-class sphx-glr-backref-instance reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="int"><span class="n">in_features</span></a> <span class="o">=</span> <span class="mi">10</span><span class="w">
+</span><a class="sphx-glr-backref-module-builtins sphx-glr-backref-type-py-class sphx-glr-backref-instance reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="int"><span class="n">out_features</span></a> <span class="o">=</span> <span class="mi">3</span><span class="w">
+</span><span class="w">
+</span><span class="n">train_loader</span> <span class="o">=</span> <a class="sphx-glr-backref-module-typing sphx-glr-backref-type-py-class reference external" href="https://docs.python.org/3/library/typing.html#typing.Generic" title="typing.Generic"><span class="n">MultiSinDataloader</span></a><span class="p">(</span><span class="w">
+</span>    <span class="n">nb_sample</span><span class="o">=</span><span class="mi">10</span><span class="p">,</span><span class="w">
+</span>    <span class="n">batch_size</span><span class="o">=</span><span class="mi">1_000</span><span class="p">,</span><span class="w">
+</span>    <a class="sphx-glr-backref-module-builtins sphx-glr-backref-type-py-class sphx-glr-backref-instance reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="int"><span class="n">in_features</span></a><span class="o">=</span><a class="sphx-glr-backref-module-builtins sphx-glr-backref-type-py-class sphx-glr-backref-instance reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="int"><span class="n">in_features</span></a><span class="p">,</span><span class="w">
+</span>    <a class="sphx-glr-backref-module-builtins sphx-glr-backref-type-py-class sphx-glr-backref-instance reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="int"><span class="n">out_features</span></a><span class="o">=</span><a class="sphx-glr-backref-module-builtins sphx-glr-backref-type-py-class sphx-glr-backref-instance reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="int"><span class="n">out_features</span></a><span class="p">,</span><span class="w">
+</span>    <span class="n">seed</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span><span class="w">
+</span>    <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span><span class="w">
+</span><span class="p">)</span><span class="w">
+</span><span class="w">
+</span><span class="n">model</span> <span class="o">=</span> <span class="n">GrowingMLP</span><span class="p">(</span><span class="w">
+</span>    <a class="sphx-glr-backref-module-builtins sphx-glr-backref-type-py-class sphx-glr-backref-instance reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="int"><span class="n">in_features</span></a><span class="o">=</span><a class="sphx-glr-backref-module-builtins sphx-glr-backref-type-py-class sphx-glr-backref-instance reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="int"><span class="n">in_features</span></a><span class="p">,</span><span class="w">
+</span>    <a class="sphx-glr-backref-module-builtins sphx-glr-backref-type-py-class sphx-glr-backref-instance reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="int"><span class="n">out_features</span></a><span class="o">=</span><a class="sphx-glr-backref-module-builtins sphx-glr-backref-type-py-class sphx-glr-backref-instance reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="int"><span class="n">out_features</span></a><span class="p">,</span><span class="w">
+</span>    <span class="n">hidden_size</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span><span class="w">
+</span>    <span class="n">number_hidden_layers</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span><span class="w">
+</span>    <span class="n">activation</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">GELU</span><span class="p">(</span><span class="p">)</span><span class="p">,</span><span class="w">
+</span>    <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span><span class="w">
+</span><span class="p">)</span><span class="w">
+</span><span class="n">criterion</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">MSELoss</span><span class="p">(</span><span class="p">)</span><span class="w">
+</span></pre></div></div>
+</section>
+<section id="gradmax-growth-step">
+<h2>GradMax growth step<a class="headerlink" href="#gradmax-growth-step" title="Link to this heading">#</a></h2>
+<p>This function replaces <code class="docutils literal notranslate"><span class="pre">grow</span></code> of the GrowingContainer tutorial.</p>
+<div class="highlight-Python notranslate"><div class="highlight"><pre><span class="k">def</span><span class="w"> </span><span class="nf">gradmax_growth_step</span><span class="p">(</span><span class="w">
+</span>    <span class="n">model</span><span class="p">:</span> <span class="n">GrowingMLP</span><span class="p">,</span><span class="w">
+</span>    <span class="n">train_loader</span><span class="p">:</span> <a class="sphx-glr-backref-module-typing sphx-glr-backref-type-py-class reference external" href="https://docs.python.org/3/library/typing.html#typing.Generic" title="typing.Generic"><span class="n">torch</span><span class="o">.</span><span class="n">utils</span><span class="o">.</span><span class="n">data</span><span class="o">.</span><span class="n">DataLoader</span></a><span class="p">,</span><span class="w">
+</span>    <span class="n">layer_index</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span><span class="w">
+</span>    <span class="n">neurons_to_add</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span><span class="w">
+</span>    <span class="n">scale</span><span class="p">:</span> <span class="nb">float</span> <span class="o">=</span> <span class="mf">0.5</span><span class="p">,</span><span class="w">
+</span><span class="p">)</span> <span class="o">-</span><span class="o">&gt;</span> <span class="kc">None</span><span class="p">:</span><span class="w">
+</span><span class="w">    </span><span class="sd">&quot;&quot;&quot;
+    Add neurons to a hidden layer with GradMax.
+
+    Parameters
+    ----------
+    model : GrowingMLP
+        model to grow
+    train_loader : torch.utils.data.DataLoader
+        data used to estimate the gradient statistics
+    layer_index : int
+        index of the hidden layer to grow
+    neurons_to_add : int
+        maximum number of neurons :math:`k` to add, fewer are added if :math:`M`
+        has fewer significant singular values
+    scale : float
+        scale :math:`s`: the fan-out weights of each new neuron have a norm
+        :math:`s` times the mean norm of those of the existing neurons
+    &quot;&quot;&quot;</span><span class="w">
+</span>    <span class="c1"># Gradient statistics of the layer, including M. As in the GrowingContainer</span><span class="w">
+</span>    <span class="c1"># tutorial, the averaging is done by GroMo, hence reduction=&quot;sum&quot;.</span><span class="w">
+</span>    <span class="n">model</span><span class="o">.</span><span class="n">set_growing_layers</span><span class="p">(</span><span class="n">index</span><span class="o">=</span><span class="n">layer_index</span><span class="p">)</span><span class="w">
+</span>    <span class="n">compute_statistics</span><span class="p">(</span><span class="w">
+</span>        <span class="n">model</span><span class="p">,</span><span class="w">
+</span>        <span class="n">train_loader</span><span class="p">,</span><span class="w">
+</span>        <span class="n">loss_function</span><span class="o">=</span><span class="n">torch</span><span class="o">.</span><span class="n">nn</span><span class="o">.</span><span class="n">MSELoss</span><span class="p">(</span><span class="n">reduction</span><span class="o">=</span><span class="s2">&quot;</span><span class="s2">sum</span><span class="s2">&quot;</span><span class="p">)</span><span class="p">,</span><span class="w">
+</span>        <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">,</span><span class="w">
+</span>    <span class="p">)</span><span class="w">
+</span><span class="w">
+</span>    <span class="c1"># Steps 1 and 2: alpha = 0 and omega = top singular vectors of M.</span><span class="w">
+</span>    <span class="n">model</span><span class="o">.</span><span class="n">compute_optimal_updates</span><span class="p">(</span><span class="w">
+</span>        <span class="n">maximum_added_neurons</span><span class="o">=</span><span class="n">neurons_to_add</span><span class="p">,</span><span class="w">
+</span>        <span class="n">alpha_zero</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span><span class="w">
+</span>        <span class="n">use_projection</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span><span class="w">
+</span>        <span class="n">use_covariance</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span><span class="w">
+</span>        <span class="n">compute_delta</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span><span class="w">
+</span>        <span class="n">ignore_singular_values</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span><span class="w">
+</span>    <span class="p">)</span><span class="w">
+</span>    <span class="n">model</span><span class="o">.</span><span class="n">reset_computation</span><span class="p">(</span><span class="p">)</span><span class="w">
+</span>    <span class="n">model</span><span class="o">.</span><span class="n">dummy_select_update</span><span class="p">(</span><span class="p">)</span><span class="w">
+</span><span class="w">
+</span>    <span class="c1"># Step 3: rescale omega. The normalization is a method of the grown layer.</span><span class="w">
+</span>    <span class="n">grown_layer</span> <span class="o">=</span> <span class="n">model</span><span class="o">.</span><span class="n">currently_updated_layer</span><span class="w">
+</span>    <span class="k">assert</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">grown_layer</span><span class="p">,</span> <a class="sphx-glr-backref-module-gromo-modules-growing_module sphx-glr-backref-type-py-class reference internal" href="../generated/gromo.modules.growing_module.GrowingModule.html#gromo.modules.growing_module.GrowingModule" title="gromo.modules.growing_module.GrowingModule"><span class="n">GrowingModule</span></a><span class="p">)</span><span class="w">
+</span>    <span class="n">grown_layer</span><span class="o">.</span><span class="n">normalize_optimal_updates</span><span class="p">(</span><span class="w">
+</span>        <span class="n">normalization_type</span><span class="o">=</span><span class="s2">&quot;</span><span class="s2">gradmax_normalization</span><span class="s2">&quot;</span><span class="p">,</span><span class="w">
+</span>        <span class="n">gradmax_scale</span><span class="o">=</span><span class="n">scale</span><span class="p">,</span><span class="w">
+</span>    <span class="p">)</span><span class="w">
+</span><span class="w">
+</span>    <span class="c1"># Add the neurons. The scaling factor must be 1 to keep the norm set at</span><span class="w">
+</span>    <span class="c1"># step 3: its default, 0, would give dead neurons (alpha = omega = 0).</span><span class="w">
+</span>    <span class="n">model</span><span class="o">.</span><span class="n">set_scaling_factor</span><span class="p">(</span><span class="mf">1.0</span><span class="p">)</span><span class="w">
+</span>    <span class="n">model</span><span class="o">.</span><span class="n">apply_change</span><span class="p">(</span><span class="p">)</span><span class="w">
+</span></pre></div></div>
+</section>
+<section id="function-preservation">
+<h2>Function preservation<a class="headerlink" href="#function-preservation" title="Link to this heading">#</a></h2>
+<p>We add one neuron (<span class="math notranslate nohighlight">\(k = 1\)</span>) to the hidden layer and check that the
+output of the network on a batch is unchanged.</p>
+<div class="highlight-Python notranslate"><div class="highlight"><pre><span class="n">x</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="nb">next</span><span class="p">(</span><span class="nb">iter</span><span class="p">(</span><span class="n">train_loader</span><span class="p">)</span><span class="p">)</span><span class="w">
+</span><span class="n">output_before</span> <span class="o">=</span> <span class="n">model</span><span class="p">(</span><span class="n">x</span><span class="p">)</span><span class="w">
+</span><span class="n">gradmax_growth_step</span><span class="p">(</span><span class="n">model</span><span class="p">,</span> <span class="n">train_loader</span><span class="p">,</span> <span class="n">layer_index</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span> <span class="n">neurons_to_add</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span><span class="w">
+</span><span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;</span><span class="s2">Same output after the growth: </span><span class="si">{</span><span class="n">torch</span><span class="o">.</span><span class="n">equal</span><span class="p">(</span><span class="n">model</span><span class="p">(</span><span class="n">x</span><span class="p">)</span><span class="p">,</span><span class="w"> </span><span class="n">output_before</span><span class="p">)</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span><span class="w">
+</span></pre></div></div>
+<div class="sphx-glr-script-out highlight-none notranslate"><div class="highlight"><pre><span></span>Same output after the growth: True
+</pre></div>
+</div>
+</section>
+<section id="gradient-maximality">
+<h2>Gradient maximality<a class="headerlink" href="#gradient-maximality" title="Link to this heading">#</a></h2>
+<p>For <span class="math notranslate nohighlight">\(k = 1\)</span>, <span class="math notranslate nohighlight">\(\omega = c\, u_1\)</span> maximizes
+<span class="math notranslate nohighlight">\(\|\omega^\top M\|\)</span> over all <span class="math notranslate nohighlight">\(\omega\)</span> of norm <span class="math notranslate nohighlight">\(c\)</span>. We
+compare <span class="math notranslate nohighlight">\(\|\nabla_\alpha L\|\)</span> for this <span class="math notranslate nohighlight">\(\omega\)</span> and for random
+<span class="math notranslate nohighlight">\(\omega\)</span> of norm <span class="math notranslate nohighlight">\(c\)</span>: they may approach it but never exceed it.
+As <span class="math notranslate nohighlight">\(\alpha = 0\)</span>, changing <span class="math notranslate nohighlight">\(\omega\)</span> changes neither the function
+nor <span class="math notranslate nohighlight">\(M\)</span>.</p>
+<div class="highlight-Python notranslate"><div class="highlight"><pre><a class="sphx-glr-backref-module-builtins sphx-glr-backref-type-py-class sphx-glr-backref-instance reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="int"><span class="n">n_random_omega</span></a> <span class="o">=</span> <span class="mi">20</span><span class="w">
+</span><a class="sphx-glr-backref-module-gromo-modules-linear_growing_module sphx-glr-backref-type-py-class sphx-glr-backref-instance reference internal" href="../generated/gromo.modules.linear_growing_module.LinearGrowingModule.html#gromo.modules.linear_growing_module.LinearGrowingModule" title="gromo.modules.linear_growing_module.LinearGrowingModule"><span class="n">hidden_layer</span></a><span class="p">,</span> <a class="sphx-glr-backref-module-gromo-modules-linear_growing_module sphx-glr-backref-type-py-class sphx-glr-backref-instance reference internal" href="../generated/gromo.modules.linear_growing_module.LinearGrowingModule.html#gromo.modules.linear_growing_module.LinearGrowingModule" title="gromo.modules.linear_growing_module.LinearGrowingModule"><span class="n">output_layer</span></a> <span class="o">=</span> <span class="n">model</span><span class="o">.</span><span class="n">layers</span><span class="w">
+</span><span class="k">assert</span> <span class="nb">isinstance</span><span class="p">(</span><a class="sphx-glr-backref-module-gromo-modules-linear_growing_module sphx-glr-backref-type-py-class sphx-glr-backref-instance reference internal" href="../generated/gromo.modules.linear_growing_module.LinearGrowingModule.html#gromo.modules.linear_growing_module.LinearGrowingModule" title="gromo.modules.linear_growing_module.LinearGrowingModule"><span class="n">hidden_layer</span></a><span class="p">,</span> <a class="sphx-glr-backref-module-gromo-modules-linear_growing_module sphx-glr-backref-type-py-class reference internal" href="../generated/gromo.modules.linear_growing_module.LinearGrowingModule.html#gromo.modules.linear_growing_module.LinearGrowingModule" title="gromo.modules.linear_growing_module.LinearGrowingModule"><span class="n">LinearGrowingModule</span></a><span class="p">)</span><span class="w">
+</span><span class="k">assert</span> <span class="nb">isinstance</span><span class="p">(</span><a class="sphx-glr-backref-module-gromo-modules-linear_growing_module sphx-glr-backref-type-py-class sphx-glr-backref-instance reference internal" href="../generated/gromo.modules.linear_growing_module.LinearGrowingModule.html#gromo.modules.linear_growing_module.LinearGrowingModule" title="gromo.modules.linear_growing_module.LinearGrowingModule"><span class="n">output_layer</span></a><span class="p">,</span> <a class="sphx-glr-backref-module-gromo-modules-linear_growing_module sphx-glr-backref-type-py-class reference internal" href="../generated/gromo.modules.linear_growing_module.LinearGrowingModule.html#gromo.modules.linear_growing_module.LinearGrowingModule" title="gromo.modules.linear_growing_module.LinearGrowingModule"><span class="n">LinearGrowingModule</span></a><span class="p">)</span><span class="w">
+</span><span class="n">omega</span> <span class="o">=</span> <a class="sphx-glr-backref-module-gromo-modules-growing_module sphx-glr-backref-type-py-property reference internal" href="../generated/gromo.modules.growing_module.GrowingModule.html#gromo.modules.growing_module.GrowingModule.weight" title="gromo.modules.growing_module.GrowingModule.weight"><span class="n">output_layer</span><span class="o">.</span><span class="n">weight</span></a><span class="p">[</span><span class="p">:</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">]</span>  <span class="c1"># view on the fan-out weights of the new neuron</span><span class="w">
+</span><span class="w">
+</span><span class="w">
+</span><span class="k">def</span><span class="w"> </span><span class="nf">fan_in_gradient_norm</span><span class="p">(</span><a class="sphx-glr-backref-module-gromo-modules-linear_growing_module sphx-glr-backref-type-py-class sphx-glr-backref-instance reference internal" href="../generated/gromo.modules.linear_growing_module.LinearGrowingModule.html#gromo.modules.linear_growing_module.LinearGrowingModule" title="gromo.modules.linear_growing_module.LinearGrowingModule"><span class="n">hidden_layer</span></a><span class="p">:</span> <a class="sphx-glr-backref-module-gromo-modules-linear_growing_module sphx-glr-backref-type-py-class reference internal" href="../generated/gromo.modules.linear_growing_module.LinearGrowingModule.html#gromo.modules.linear_growing_module.LinearGrowingModule" title="gromo.modules.linear_growing_module.LinearGrowingModule"><span class="n">LinearGrowingModule</span></a><span class="p">)</span> <span class="o">-</span><span class="o">&gt;</span> <span class="nb">float</span><span class="p">:</span><span class="w">
+</span><span class="w">    </span><span class="sd">&quot;&quot;&quot;Norm of the gradient of the training loss w.r.t. alpha, bias included.&quot;&quot;&quot;</span><span class="w">
+</span>    <span class="n">loss</span> <span class="o">=</span> <span class="nb">sum</span><span class="p">(</span><span class="n">criterion</span><span class="p">(</span><span class="n">model</span><span class="p">(</span><span class="n">x</span><span class="p">)</span><span class="p">,</span> <span class="n">y</span><span class="p">)</span> <span class="k">for</span> <span class="n">x</span><span class="p">,</span> <span class="n">y</span> <span class="ow">in</span> <span class="n">train_loader</span><span class="p">)</span><span class="w">
+</span>    <span class="n">weight_gradient</span><span class="p">,</span> <span class="n">bias_gradient</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">autograd</span><span class="o">.</span><span class="n">grad</span><span class="p">(</span><span class="w">
+</span>        <span class="n">loss</span><span class="p">,</span> <span class="p">[</span><a class="sphx-glr-backref-module-gromo-modules-growing_module sphx-glr-backref-type-py-property reference internal" href="../generated/gromo.modules.growing_module.GrowingModule.html#gromo.modules.growing_module.GrowingModule.weight" title="gromo.modules.growing_module.GrowingModule.weight"><span class="n">hidden_layer</span><span class="o">.</span><span class="n">weight</span></a><span class="p">,</span> <a class="sphx-glr-backref-module-gromo-modules-growing_module sphx-glr-backref-type-py-property reference internal" href="../generated/gromo.modules.growing_module.GrowingModule.html#gromo.modules.growing_module.GrowingModule.bias" title="gromo.modules.growing_module.GrowingModule.bias"><span class="n">hidden_layer</span><span class="o">.</span><span class="n">bias</span></a><span class="p">]</span><span class="w">
+</span>    <span class="p">)</span><span class="w">
+</span>    <span class="k">return</span> <span class="n">torch</span><span class="o">.</span><span class="n">cat</span><span class="p">(</span><span class="p">[</span><span class="n">weight_gradient</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">]</span><span class="p">,</span> <span class="n">bias_gradient</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">:</span><span class="p">]</span><span class="p">]</span><span class="p">)</span><span class="o">.</span><span class="n">norm</span><span class="p">(</span><span class="p">)</span><span class="o">.</span><span class="n">item</span><span class="p">(</span><span class="p">)</span><span class="w">
+</span><span class="w">
+</span><span class="w">
+</span><a class="sphx-glr-backref-module-builtins sphx-glr-backref-type-py-class sphx-glr-backref-instance reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="float"><span class="n">gradmax_norm</span></a> <span class="o">=</span> <span class="n">fan_in_gradient_norm</span><span class="p">(</span><a class="sphx-glr-backref-module-gromo-modules-linear_growing_module sphx-glr-backref-type-py-class sphx-glr-backref-instance reference internal" href="../generated/gromo.modules.linear_growing_module.LinearGrowingModule.html#gromo.modules.linear_growing_module.LinearGrowingModule" title="gromo.modules.linear_growing_module.LinearGrowingModule"><span class="n">hidden_layer</span></a><span class="p">)</span><span class="w">
+</span><span class="w">
+</span><a class="sphx-glr-backref-module-builtins sphx-glr-backref-type-py-class sphx-glr-backref-instance reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="float"><span class="n">c</span></a> <span class="o">=</span> <span class="n">omega</span><span class="o">.</span><span class="n">norm</span><span class="p">(</span><span class="p">)</span><span class="o">.</span><span class="n">item</span><span class="p">(</span><span class="p">)</span><span class="w">
+</span><span class="n">random_omegas</span> <span class="o">=</span> <span class="n">torch</span><span class="o">.</span><span class="n">randn</span><span class="p">(</span><a class="sphx-glr-backref-module-builtins sphx-glr-backref-type-py-class sphx-glr-backref-instance reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="int"><span class="n">n_random_omega</span></a><span class="p">,</span> <a class="sphx-glr-backref-module-builtins sphx-glr-backref-type-py-class sphx-glr-backref-instance reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="int"><span class="n">out_features</span></a><span class="p">,</span> <span class="n">device</span><span class="o">=</span><span class="n">device</span><span class="p">)</span><span class="w">
+</span><span class="n">random_omegas</span> <span class="o">*</span><span class="o">=</span> <a class="sphx-glr-backref-module-builtins sphx-glr-backref-type-py-class sphx-glr-backref-instance reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="float"><span class="n">c</span></a> <span class="o">/</span> <span class="n">random_omegas</span><span class="o">.</span><span class="n">norm</span><span class="p">(</span><span class="n">dim</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">keepdim</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span><span class="w">
+</span><a class="sphx-glr-backref-module-builtins sphx-glr-backref-type-py-class sphx-glr-backref-instance reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="list"><span class="n">random_norms</span></a> <span class="o">=</span> <span class="p">[</span><span class="p">]</span><span class="w">
+</span><span class="k">for</span> <span class="n">random_omega</span> <span class="ow">in</span> <span class="n">random_omegas</span><span class="p">:</span><span class="w">
+</span>    <span class="k">with</span> <span class="n">torch</span><span class="o">.</span><span class="n">no_grad</span><span class="p">(</span><span class="p">)</span><span class="p">:</span><span class="w">
+</span>        <span class="n">omega</span><span class="o">.</span><span class="n">copy_</span><span class="p">(</span><span class="n">random_omega</span><span class="p">)</span><span class="w">
+</span>    <a class="sphx-glr-backref-module-builtins sphx-glr-backref-type-py-class sphx-glr-backref-instance reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="list"><span class="n">random_norms</span></a><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">fan_in_gradient_norm</span><span class="p">(</span><a class="sphx-glr-backref-module-gromo-modules-linear_growing_module sphx-glr-backref-type-py-class sphx-glr-backref-instance reference internal" href="../generated/gromo.modules.linear_growing_module.LinearGrowingModule.html#gromo.modules.linear_growing_module.LinearGrowingModule" title="gromo.modules.linear_growing_module.LinearGrowingModule"><span class="n">hidden_layer</span></a><span class="p">)</span><span class="p">)</span><span class="w">
+</span><span class="w">
+</span><span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">&quot;</span><span class="s2">GradMax: </span><span class="si">{</span><a class="sphx-glr-backref-module-builtins sphx-glr-backref-type-py-class sphx-glr-backref-instance reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="float"><span class="n">gradmax_norm</span></a><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">, best random: </span><span class="si">{</span><span class="nb">max</span><span class="p">(</span><a class="sphx-glr-backref-module-builtins sphx-glr-backref-type-py-class sphx-glr-backref-instance reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="list"><span class="n">random_norms</span></a><span class="p">)</span><span class="si">:</span><span class="s2">.4f</span><span class="si">}</span><span class="s2">&quot;</span><span class="p">)</span><span class="w">
+</span><span class="w">
+</span><a class="sphx-glr-backref-module-matplotlib-pyplot sphx-glr-backref-type-py-function reference external" href="https://matplotlib.org/stable/api/_as_gen/matplotlib.pyplot.hist.html#matplotlib.pyplot.hist" title="matplotlib.pyplot.hist"><span class="n">plt</span><span class="o">.</span><span class="n">hist</span></a><span class="p">(</span><a class="sphx-glr-backref-module-builtins sphx-glr-backref-type-py-class sphx-glr-backref-instance reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="list"><span class="n">random_norms</span></a><span class="p">,</span> <span class="n">bins</span><span class="o">=</span><span class="mi">20</span><span class="p">,</span> <span class="n">label</span><span class="o">=</span><span class="sa">r</span><span class="s2">&quot;</span><span class="s2">random $</span><span class="s2">\</span><span class="s2">omega$</span><span class="s2">&quot;</span><span class="p">)</span><span class="w">
+</span><a class="sphx-glr-backref-module-matplotlib-pyplot sphx-glr-backref-type-py-function reference external" href="https://matplotlib.org/stable/api/_as_gen/matplotlib.pyplot.axvline.html#matplotlib.pyplot.axvline" title="matplotlib.pyplot.axvline"><span class="n">plt</span><span class="o">.</span><span class="n">axvline</span></a><span class="p">(</span><a class="sphx-glr-backref-module-builtins sphx-glr-backref-type-py-class sphx-glr-backref-instance reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="float"><span class="n">gradmax_norm</span></a><span class="p">,</span> <span class="n">color</span><span class="o">=</span><span class="s2">&quot;</span><span class="s2">tab:red</span><span class="s2">&quot;</span><span class="p">,</span> <span class="n">linewidth</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span> <span class="n">label</span><span class="o">=</span><span class="sa">r</span><span class="s2">&quot;</span><span class="s2">GradMax $</span><span class="s2">\</span><span class="s2">omega$</span><span class="s2">&quot;</span><span class="p">)</span><span class="w">
+</span><a class="sphx-glr-backref-module-matplotlib-pyplot sphx-glr-backref-type-py-function reference external" href="https://matplotlib.org/stable/api/_as_gen/matplotlib.pyplot.xlabel.html#matplotlib.pyplot.xlabel" title="matplotlib.pyplot.xlabel"><span class="n">plt</span><span class="o">.</span><span class="n">xlabel</span></a><span class="p">(</span><span class="sa">r</span><span class="s2">&quot;</span><span class="s2">$</span><span class="s2">\</span><span class="s2">|</span><span class="s2">\</span><span class="s2">nabla_</span><span class="s2">\</span><span class="s2">alpha L</span><span class="s2">\</span><span class="s2">|$ right after the growth</span><span class="s2">&quot;</span><span class="p">)</span><span class="w">
+</span><a class="sphx-glr-backref-module-matplotlib-pyplot sphx-glr-backref-type-py-function reference external" href="https://matplotlib.org/stable/api/_as_gen/matplotlib.pyplot.ylabel.html#matplotlib.pyplot.ylabel" title="matplotlib.pyplot.ylabel"><span class="n">plt</span><span class="o">.</span><span class="n">ylabel</span></a><span class="p">(</span><span class="s2">&quot;</span><span class="s2">number of random draws</span><span class="s2">&quot;</span><span class="p">)</span><span class="w">
+</span><a class="sphx-glr-backref-module-matplotlib-pyplot sphx-glr-backref-type-py-function reference external" href="https://matplotlib.org/stable/api/_as_gen/matplotlib.pyplot.legend.html#matplotlib.pyplot.legend" title="matplotlib.pyplot.legend"><span class="n">plt</span><span class="o">.</span><span class="n">legend</span></a><span class="p">(</span><span class="p">)</span><span class="w">
+</span><a class="sphx-glr-backref-module-matplotlib-pyplot sphx-glr-backref-type-py-function reference external" href="https://matplotlib.org/stable/api/_as_gen/matplotlib.pyplot.show.html#matplotlib.pyplot.show" title="matplotlib.pyplot.show"><span class="n">plt</span><span class="o">.</span><span class="n">show</span></a><span class="p">(</span><span class="p">)</span><span class="w">
+</span></pre></div></div>
+<img src="../_images/sphx_glr_plot_growing_gradmax_tutorial_001.png" srcset="../_images/sphx_glr_plot_growing_gradmax_tutorial_001.png" alt="plot growing gradmax tutorial" class = "sphx-glr-single-img"/><div class="sphx-glr-script-out highlight-none notranslate"><div class="highlight"><pre><span></span>GradMax: 1.7144, best random: 1.6646
+</pre></div>
+</div>
+</section>
+<section id="growing-during-training">
+<h2>Growing during training<a class="headerlink" href="#growing-during-training" title="Link to this heading">#</a></h2>
+<p>To grow the network during training, call <code class="docutils literal notranslate"><span class="pre">gradmax_growth_step</span></code> instead of
+<code class="docutils literal notranslate"><span class="pre">grow</span></code> in the training loop of the GrowingContainer tutorial. As there,
+create a new optimizer after each growth step: the growth replaces the weight
+tensors of the grown layers.</p>
+<p class="sphx-glr-timing"><strong>Total running time of the script:</strong> (0 minutes 0.203 seconds)</p>
+<div class="sphx-glr-footer sphx-glr-footer-example docutils container" id="sphx-glr-download-auto-examples-plot-growing-gradmax-tutorial-py">
+<div class="sphx-glr-download sphx-glr-download-jupyter docutils container">
+<p><a class="reference download internal" download="" href="../_downloads/43cbb98036b24f3cc949f457ca93ee68/plot_growing_gradmax_tutorial.ipynb"><code class="xref download docutils literal notranslate"><span class="pre">Download</span> <span class="pre">Jupyter</span> <span class="pre">notebook:</span> <span class="pre">plot_growing_gradmax_tutorial.ipynb</span></code></a></p>
+</div>
+<div class="sphx-glr-download sphx-glr-download-python docutils container">
+<p><a class="reference download internal" download="" href="../_downloads/48adf6a4f04fcd8435329ea843e9ab45/plot_growing_gradmax_tutorial.py"><code class="xref download docutils literal notranslate"><span class="pre">Download</span> <span class="pre">Python</span> <span class="pre">source</span> <span class="pre">code:</span> <span class="pre">plot_growing_gradmax_tutorial.py</span></code></a></p>
+</div>
+<div class="sphx-glr-download sphx-glr-download-zip docutils container">
+<p><a class="reference download internal" download="" href="../_downloads/cec680a698f394c3982794de2d1ecf5b/plot_growing_gradmax_tutorial.zip"><code class="xref download docutils literal notranslate"><span class="pre">Download</span> <span class="pre">zipped:</span> <span class="pre">plot_growing_gradmax_tutorial.zip</span></code></a></p>
+</div>
+</div>
+<p class="sphx-glr-signature"><a class="reference external" href="https://sphinx-gallery.github.io">Gallery generated by Sphinx-Gallery</a></p>
+</section>
+</section>
+
+
+                </article>
+              
+              
+              
+              
+              
+                <footer class="prev-next-footer d-print-none">
+                  
+<div class="prev-next-area">
+    <a class="left-prev"
+       href="plot_growing_container_tutorial.html"
+       title="previous page">
+      <i class="fa-solid fa-angle-left"></i>
+      <div class="prev-next-info">
+        <p class="prev-next-subtitle">previous</p>
+        <p class="prev-next-title">GrowingContainer tutorial</p>
+      </div>
+    </a>
+    <a class="right-next"
+       href="plot_growing_graph_tutorial.html"
+       title="next page">
+      <div class="prev-next-info">
+        <p class="prev-next-subtitle">next</p>
+        <p class="prev-next-title">GrowingGraphNetwork tutorial</p>
+      </div>
+      <i class="fa-solid fa-angle-right"></i>
+    </a>
+</div>
+                </footer>
+              
+            </div>
+            
+            
+              
+                <dialog id="pst-secondary-sidebar-modal" tabindex="-1"></dialog>
+                <div id="pst-secondary-sidebar" class="bd-sidebar-secondary bd-toc"><div class="sidebar-secondary-items sidebar-secondary__inner">
+
+
+  <div class="sidebar-secondary-item">
+<div
+    id="pst-page-navigation-heading-2"
+    class="page-toc tocsection onthispage">
+    <i class="fa-solid fa-list"></i> On this page
+  </div>
+  <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
+    <ul class="pst-show_toc_level nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#gradmax">GradMax</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#gradmax-in-gromo">GradMax in GroMo</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#data-and-model">Data and model</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#gradmax-growth-step">GradMax growth step</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#function-preservation">Function preservation</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#gradient-maximality">Gradient maximality</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#growing-during-training">Growing during training</a></li>
+</ul>
+  </nav></div>
+
+</div></div>
+              
+            
+          </div>
+          <footer class="bd-footer-content">
+            
+          </footer>
+        
+      </main>
+    </div>
+  </div>
+  
+  <!-- Scripts loaded after <body> so the DOM is not blocked -->
+  <script defer src="../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08"></script>
+<script defer src="../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08"></script>
+
+  <footer class="bd-footer">
+<div class="bd-footer__inner bd-page-width">
+  
+    <div class="footer-items__start">
+      
+        <div class="footer-item">
+
+  <p class="copyright">
+    
+      © Copyright 2024-2026 GroMo contributors.
+      <br/>
+    
+  </p>
+</div>
+      
+    </div>
+  
+  
+  
+    <div class="footer-items__end">
+      
+        <div class="footer-item">
+<p class="theme-version">
+  <!-- # L10n: Setting the PST URL as an argument as this does not need to be localized -->
+  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.25.0.
+</p></div>
+      
+    </div>
+  
+</div>
+
+  </footer>
+  </body>
+</html>
