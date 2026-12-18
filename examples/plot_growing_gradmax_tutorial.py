@@ -96,26 +96,9 @@ def grow_with_gradmax(
         gradmax_scale=1.0,
     )
 
-    best_loss = float("inf")
-    best_scale = 0.0
-    for scale in [0.0, 0.1, 0.5, 1.0]:
-        model.set_scaling_factor(scale)
-        loss, _ = evaluate_model(
-            model,
-            train_loader,
-            torch.nn.MSELoss(reduction="mean"),
-            device=device,
-            use_extended_model=True,
-        )
-        print(f"Scaling factor: {scale}, loss: {loss:.4f}")
-        if loss < best_loss:
-            best_loss = loss
-            best_scale = scale
-
-    model.set_scaling_factor(best_scale)
     model.apply_change()
     model.reset_computation()
-    return best_scale
+    return 1.0  # GradMax does not require a line search; we return a dummy scale corresponding to the gradmax scale.
 
 
 def plot_history(history: dict[str, list[float] | list[int] | list[str]]) -> None:
@@ -297,7 +280,7 @@ model = GrowingMLP(
     out_features=out_features,
     hidden_size=hidden_size,
     number_hidden_layers=number_hidden_layers,
-    activation=torch.nn.GELU(),
+    activation=torch.nn.GELU(), #GELU is used here because ReLU would not work with Gradmax.
     use_bias=True,
     device=device,
 )
@@ -361,7 +344,7 @@ for growth_step in range(growth_steps):
     )
     test_loss, _ = evaluate_model(model, test_loader, criterion, device=device)
     current_step = (growth_step + 1) * (intermediate_epochs + 1)
-    print(f"[GRO] step {current_step}, scale: {scale:.1f}, test loss: {test_loss:.4f}")
+    print(f"[GRO] step {current_step}, gradmax scale: {scale:.1f}, test loss: {test_loss:.4f}")
     last_loss = test_loss
     history["step"].append(current_step)
     history["test_loss"].append(test_loss)
