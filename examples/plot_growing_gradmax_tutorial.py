@@ -22,8 +22,7 @@ To remind the reader, the different steps of a growth loop are:
 
 Because GradMax keeps the incoming weights of the new neurons at zero, the
 proposal is function-preserving at insertion time. In this example the line
-search is therefore mostly a sanity check; the new capacity becomes useful
-after subsequent training.
+search is therefore not necessary.
 """
 
 import matplotlib.pyplot as plt
@@ -47,7 +46,7 @@ from gromo.utils.utils import global_device
 #
 # 1. Counting parameters: A simple utility to count the number of trainable parameters in the model.
 # 2. **Growth**: The core GroMo logic — we use ``compute_statistics`` to
-#    accumulate gradient information, then perform a line search locally
+#    accumulate gradient information
 # 3. Plotting: Visualizing the evolution of loss and parameter count across training.
 ###############################################################################
 
