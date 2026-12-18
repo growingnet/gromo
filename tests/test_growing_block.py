@@ -1,3 +1,5 @@
+import copy
+
 import torch
 
 from gromo.containers.growing_block import GrowingBlock, LinearGrowingBlock
@@ -334,6 +336,150 @@ class TestLinearGrowingBlock(TorchTestCase):
         # Check storage behavior
         expected_stored_input = block.pre_activation(x).detach()
         self.assertAllClose(block.first_layer.input, expected_stored_input)
+
+    def test_zero_features_pre_activation_running_statistics(self):
+        """An empty block updates the running statistics of its pre-activation
+        BatchNorm in training mode, as a reference BatchNorm fed the same batches
+        does, and leaves them unchanged in eval mode."""
+        block = LinearGrowingBlock(
+            in_features=self.in_features,
+            out_features=self.in_features,
+            hidden_features=0,
+            pre_activation=torch.nn.BatchNorm1d(self.in_features, device=self.device),
+            device=self.device,
+        )
+        reference = copy.deepcopy(block.pre_activation)
+        batch_norm = block.pre_activation
+        assert isinstance(batch_norm, torch.nn.BatchNorm1d)
+
+        block.train()
+        reference.train()
+        for _ in range(3):
+            x = 3.0 + 2.0 * torch.randn(
+                self.batch_size, self.in_features, device=self.device
+            )
+            output = block(x)
+            reference(x)
+            # The block still outputs the identity
+            self.assertAllClose(output, x)
+
+        self.assertEqual(batch_norm.num_batches_tracked.item(), 3)
+        self.assertAllClose(batch_norm.running_mean, reference.running_mean)
+        self.assertAllClose(batch_norm.running_var, reference.running_var)
+        self.assertFalse(
+            torch.allclose(
+                batch_norm.running_mean, torch.zeros_like(batch_norm.running_mean)
+            )
+        )
+
+        block.eval()
+        running_mean = batch_norm.running_mean.clone()
+        block(torch.randn(self.batch_size, self.in_features, device=self.device))
+        self.assertEqual(batch_norm.num_batches_tracked.item(), 3)
+        self.assertAllClose(batch_norm.running_mean, running_mean)
+
+        # Recalibration: only the BatchNorm is in training mode
+        batch_norm.train()
+        block(torch.randn(self.batch_size, self.in_features, device=self.device))
+        self.assertEqual(batch_norm.num_batches_tracked.item(), 4)
+
+    def test_zero_features_input_storage_in_training_mode(self):
+        """In training mode with input storage, an empty block runs its
+        pre-activation once per forward pass and stores its output."""
+        block = LinearGrowingBlock(
+            in_features=self.in_features,
+            out_features=self.in_features,
+            hidden_features=0,
+            pre_activation=torch.nn.BatchNorm1d(self.in_features, device=self.device),
+            device=self.device,
+        )
+        reference = copy.deepcopy(block.pre_activation)
+        block.train()
+        reference.train()
+        block.first_layer.store_input = True
+
+        x = torch.randn(self.batch_size, self.in_features, device=self.device)
+        block(x)
+
+        self.assertEqual(block.pre_activation.num_batches_tracked.item(), 1)
+        self.assertAllClose(block.first_layer.input, reference(x))
+
+    def test_zero_features_stored_input_is_detached(self):
+        """With an identity pre-activation, an empty block stores its input
+        detached when the input requires grad, in training and in eval mode."""
+        block = LinearGrowingBlock(
+            in_features=self.in_features,
+            out_features=self.in_features,
+            hidden_features=0,
+            device=self.device,
+        )
+        block.first_layer.store_input = True
+        for training in (True, False):
+            with self.subTest(training=training):
+                block.train(training)
+                x = 2.0 * torch.randn(
+                    self.batch_size,
+                    self.in_features,
+                    device=self.device,
+                    requires_grad=True,
+                )
+                block(x)
+                self.assertFalse(block.first_layer.input.requires_grad)
+                self.assertAllClose(block.first_layer.input, x.detach())
+                copy.deepcopy(block)
+
+    def test_zero_features_pre_activation_keeps_autograd(self):
+        """An empty block runs its pre-activation with autograd enabled, so that
+        hooks relying on gradients work, and skips it when its BatchNorm is
+        frozen in training mode."""
+        batch_norm = torch.nn.BatchNorm1d(self.in_features, device=self.device)
+        block = LinearGrowingBlock(
+            in_features=self.in_features,
+            out_features=self.in_features,
+            hidden_features=0,
+            pre_activation=torch.nn.Sequential(batch_norm, torch.nn.ReLU()),
+            device=self.device,
+        )
+        calls = []
+
+        def retain_grad_hook(module, inputs, output):
+            calls.append(output.requires_grad)
+            output.retain_grad()
+
+        block.pre_activation.register_forward_hook(retain_grad_hook)
+        layer = torch.nn.Linear(self.in_features, self.in_features, device=self.device)
+        x = layer(torch.randn(self.batch_size, self.in_features, device=self.device))
+
+        block.train()
+        block(x)
+        block.eval()
+        block.first_layer.store_input = True
+        block(x)
+        self.assertEqual(calls, [True, True])
+
+        block.first_layer.store_input = False
+        block.train()
+        batch_norm.eval()
+        block(x)
+        self.assertEqual(len(calls), 2)
+
+    def test_zero_features_in_place_activation_without_running_stats(self):
+        """An empty block whose pre-activation holds no running statistics does
+        not run it outside input storage, so an in-place activation leaves the
+        input, and the output, unchanged in training mode."""
+        block = LinearGrowingBlock(
+            in_features=self.in_features,
+            out_features=self.in_features,
+            hidden_features=0,
+            activation=torch.nn.ReLU(inplace=True),
+            device=self.device,
+        )
+        block.train()
+        x = torch.randn(self.batch_size, self.in_features, device=self.device)
+        x_copy = x.clone()
+        output = block(x)
+        self.assertAllClose(x, x_copy)
+        self.assertAllClose(output, x_copy)
 
     def test_input_storage_positive_features_no_downsample(self):
         """Test input and pre-activity storage with >0 hidden features and no
