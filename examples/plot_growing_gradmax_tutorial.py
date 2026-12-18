@@ -98,7 +98,6 @@ def grow_with_gradmax(
 
     model.apply_change()
     model.reset_computation()
-    return 1.0  # GradMax does not require a line search; we return a dummy scale corresponding to the gradmax scale.
 
 
 def plot_history(history: dict[str, list[float] | list[int] | list[str]]) -> None:
@@ -335,7 +334,7 @@ for growth_step in range(growth_steps):
 
     layer_to_grow: int = growth_step % max(1, number_hidden_layers)
     print(f"Growing layer {layer_to_grow} with GradMax flags")
-    scale = grow_with_gradmax(
+    grow_with_gradmax(
         model,
         device=device,
         train_loader=train_loader,
@@ -344,9 +343,7 @@ for growth_step in range(growth_steps):
     )
     test_loss, _ = evaluate_model(model, test_loader, criterion, device=device)
     current_step = (growth_step + 1) * (intermediate_epochs + 1)
-    print(
-        f"[GRO] step {current_step}, gradmax scale: {scale:.1f}, test loss: {test_loss:.4f}"
-    )
+    print(f"[GRO] step {current_step}, test loss: {test_loss:.4f}")
     last_loss = test_loss
     history["step"].append(current_step)
     history["test_loss"].append(test_loss)
