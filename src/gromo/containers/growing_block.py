@@ -308,6 +308,21 @@ class GrowingBlock(GrowingContainer):
         else:
             return identity
 
+    def _pre_activation_updates_running_stats(self) -> bool:
+        """
+        Tell whether running ``pre_activation`` would update running statistics.
+
+        Returns
+        -------
+        bool
+            True if a module of ``pre_activation`` tracks running statistics
+            (e.g. BatchNorm) and is in training mode.
+        """
+        return any(
+            module.training and getattr(module, "track_running_stats", False)
+            for module in self.pre_activation.modules()
+        )
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
         Forward pass of the block.
@@ -324,8 +339,19 @@ class GrowingBlock(GrowingContainer):
         """
         identity: torch.Tensor = self.downsample(x)
         if self.hidden_neurons == 0:
-            if self.first_layer.store_input:
-                self.first_layer._input = self.pre_activation(x).detach()
+            # The residual branch is zero, so pre_activation is only needed to
+            # store the input for the growth statistics. It also runs when it
+            # would update running statistics (e.g. a BatchNorm in training
+            # mode), as in a block with hidden neurons. Otherwise they would keep
+            # their initial values until the first growth, and a growth computed
+            # in eval mode would see unnormalized inputs.
+            if (
+                self.first_layer.store_input
+                or self._pre_activation_updates_running_stats()
+            ):
+                pre_activated_input = self.pre_activation(x).detach()
+                if self.first_layer.store_input:
+                    self.first_layer._input = pre_activated_input
 
             out = torch.zeros_like(identity)
             if self.second_layer.store_pre_activity:
