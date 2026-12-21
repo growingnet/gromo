@@ -22,7 +22,7 @@ import math
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, ClassVar, Literal, TypeAlias
+from typing import Any, ClassVar, Literal, TypeAlias, cast
 
 import torch
 import torch.nn as nn
@@ -1004,7 +1004,8 @@ class GrowRALinear(GrowRABlock, LinearGrowingBlock):
     ):
         linear.requires_grad_(False)
         self._raw_scaling: float | Callable[[int], float] = scaling
-        if callable(scaling):
+        # Excluding numbers lets the type checker narrow ``scaling`` to the callable.
+        if callable(scaling) and not isinstance(scaling, (int, float)):
             self.scaling_fn: Callable[[int], float] = scaling
         else:
             _s = float(scaling)
@@ -1222,7 +1223,8 @@ class GrowRAConv2d(GrowRABlock, Conv2dGrowingBlock):
         self.in_channels: int = int(underlying.in_channels)
         self.out_channels: int = int(underlying.out_channels)
         self._raw_scaling: float | Callable[[int], float] = scaling
-        if callable(scaling):
+        # Excluding numbers lets the type checker narrow ``scaling`` to the callable.
+        if callable(scaling) and not isinstance(scaling, (int, float)):
             self.scaling_fn: Callable[[int], float] = scaling
         else:
             _s = float(scaling)
@@ -1304,21 +1306,29 @@ class GrowRAConv2d(GrowRABlock, Conv2dGrowingBlock):
     ) -> torch.Tensor:
         assert self.magnitude is not None
         orig = self._conv_base()
-        conv_kw = dict(
-            stride=orig.stride,
-            padding=orig.padding,
-            dilation=orig.dilation,
-            groups=orig.groups,
-        )
+
+        def conv(
+            inp: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None
+        ) -> torch.Tensor:
+            return F.conv2d(
+                inp,
+                weight,
+                bias,
+                stride=orig.stride,
+                padding=orig.padding,
+                dilation=orig.dilation,
+                groups=orig.groups,
+            )
+
         if self.training and self.dropout.p > 0:
             x_d = self.dropout(x)
             mns = self.magnitude.reshape(1, -1, 1, 1) / norm.reshape(1, -1, 1, 1)
-            base_clean = F.conv2d(x, orig.weight, orig.bias, **conv_kw)
-            base_dropped = F.conv2d(x_d, orig.weight, None, **conv_kw)
-            delta_dropped = F.conv2d(x_d, delta, None, **conv_kw)
+            base_clean = conv(x, orig.weight, orig.bias)
+            base_dropped = conv(x_d, orig.weight, None)
+            delta_dropped = conv(x_d, delta, None)
             return base_clean + (mns - 1) * base_dropped + mns * delta_dropped
         eff_w = self.magnitude[:, None, None, None] * ((orig.weight + delta) / norm)
-        return F.conv2d(x, eff_w, orig.bias, **conv_kw)
+        return conv(x, eff_w, orig.bias)
 
     def _effective_weight(self) -> torch.Tensor:
         orig = self._conv_base()
@@ -1371,13 +1381,14 @@ class GrowRAConv2d(GrowRABlock, Conv2dGrowingBlock):
             New conv layer with merged weights.
         """
         orig = self._conv_base()
+        # torch types these attributes as ``tuple[int, ...]``: a Conv2d has two of each.
         merged = nn.Conv2d(
             self.in_channels,
             self.out_channels,
-            kernel_size=orig.kernel_size,
-            stride=orig.stride,
-            padding=orig.padding,
-            dilation=orig.dilation,
+            kernel_size=cast("tuple[int, int]", orig.kernel_size),
+            stride=cast("tuple[int, int]", orig.stride),
+            padding=cast("str | tuple[int, int]", orig.padding),
+            dilation=cast("tuple[int, int]", orig.dilation),
             groups=orig.groups,
             bias=orig.bias is not None,
             device=orig.weight.device,
@@ -1386,6 +1397,7 @@ class GrowRAConv2d(GrowRABlock, Conv2dGrowingBlock):
         with torch.no_grad():
             merged.weight.copy_(self._effective_weight())
             if orig.bias is not None:
+                assert merged.bias is not None  # created with bias=True
                 merged.bias.copy_(orig.bias)
         return merged
 
