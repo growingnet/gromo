@@ -740,6 +740,14 @@ class GrowRABlock(GrowingBlock):
         the two keyword-only ones are GrowRA-specific and consumed here, the base
         method rejecting them.
 
+        The adapter output is ``s(r) B A`` at rank ``r``.  When ranks are merged
+        (``r`` to ``r + k``), B is multiplied by ``s(max(1, r)) / s(r + k)``, so
+        that a rank-dependent scaling does not rescale the adapter: the existing
+        ranks keep their output, and the new ranks enter at ``s(max(1, r))``,
+        the scaling of the growth statistics and of ``extended_forward``.  The
+        later training uses ``s(r + k)``.  Nothing changes for a constant
+        scaling.
+
         With DoRA, the magnitude ``m`` is multiplied, row by row, by
         ``||W + ΔW'|| / ||W + ΔW||``, where ``ΔW = s B A`` before the change and
         ``ΔW'`` after.  The output becomes ``m (W + ΔW') / ||W + ΔW||``: the
@@ -796,6 +804,7 @@ class GrowRABlock(GrowingBlock):
             and self._has_pending_extensions()
         ):
             self.normalize_optimal_updates(normalization_type=normalization)
+        rank_before = self.rank
         norm_before = self._dora_magnitude() if self.use_dora else None
         super().apply_change(
             extension_size=extension_size,
@@ -803,6 +812,13 @@ class GrowRABlock(GrowingBlock):
             apply_delta=apply_delta,
             apply_extension=apply_extension,
         )
+        if self.rank != rank_before:
+            # Keep the adapter at the scaling it had (see above); before the DoRA
+            # rescale, which must see the final weight.
+            ratio = self.scaling_fn(max(1, rank_before)) / self.scaling
+            if ratio != 1.0:
+                with torch.no_grad():
+                    self.second_layer.weight.mul_(ratio)
         if norm_before is not None:
             assert self.magnitude is not None
             with torch.no_grad():
@@ -822,12 +838,13 @@ class GrowRABlock(GrowingBlock):
         new weight, so the output changes linearly with ``G``; ``apply_change``
         rescales ``m`` to keep this output.
 
-        In both cases, when the scaling does not depend on the rank, the output
-        is the forward after ``apply_change(normalization=None)`` with the
-        stored scalings.  The default normalization of ``apply_change``
-        rescales the pending extensions before merging them: call
-        ``normalize_optimal_updates`` first for ``extended_forward`` to see the
-        normalized ranks.
+        In both cases, the output is the forward after
+        ``apply_change(normalization=None)`` with the stored scalings, merging
+        every pending candidate (``apply_change`` keeps the scaling
+        ``s(max(1, r))`` used here).  The default normalization of
+        ``apply_change`` rescales the pending extensions before merging them:
+        call ``normalize_optimal_updates`` first for ``extended_forward`` to see
+        the normalized ranks.
 
         Parameters
         ----------
@@ -846,6 +863,35 @@ class GrowRABlock(GrowingBlock):
         delta = self._delta_weight()
         norm = self._weight_norm(self.weight + delta).detach()
         return self._dora_output(x, delta + self._growth_delta(), norm)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """``GrowingBlock.forward``, with the rank-0 statistics taken at ``s(1)``.
+
+        At rank ``r > 0`` the pre-activity that B stores for the growth
+        statistics goes through ``Scaling``, so its gradient is
+        ``s(r) dL/dy``.  At rank 0, ``GrowingBlock.forward`` stores a zero
+        pre-activity added to the output directly, whose gradient is
+        ``dL/dy``.  Adding ``(s(1) - 1)`` times this zero tensor leaves the
+        output unchanged and makes its gradient ``s(1) dL/dy``: the first ranks
+        are then measured at the scaling they enter with (see
+        ``apply_change``), as at rank > 0.
+
+        Parameters
+        ----------
+        x : torch.Tensor
+            Input tensor.
+
+        Returns
+        -------
+        torch.Tensor
+            Output tensor.
+        """
+        out = super().forward(x)
+        if self.rank == 0 and self.second_layer.store_pre_activity:
+            scale = self.scaling_fn(1)
+            if scale != 1.0:
+                out = out + (scale - 1.0) * self.second_layer.pre_activity
+        return out
 
     def _dora_magnitude(self) -> torch.Tensor:
         """Row norms of ``W + ΔW``: the DoRA magnitude that leaves the output unchanged.
@@ -922,7 +968,8 @@ class GrowRALinear(GrowRABlock, LinearGrowingBlock):
         scaling regardless of rank (default ``1.0``, rank-invariant). A
         callable receives the current rank and returns the scaling factor —
         useful for rank-adaptive schedules such as RSLoRA
-        (``lambda r: r ** -0.5``).
+        (``lambda r: r ** -0.5``).  ``apply_change`` rescales B when ranks are
+        added, so that the change of rank does not rescale the output.
     dropout : float
         Dropout probability applied to the input before the adapter path.
         Disabled (``p=0.0``) by default.
@@ -1113,6 +1160,8 @@ class GrowRAConv2d(GrowRABlock, Conv2dGrowingBlock):
         Scaling factor applied to the adapter output. A float gives a fixed
         scaling regardless of rank (default ``1.0``, rank-invariant). A
         callable receives the current rank and returns the scaling factor.
+        ``apply_change`` rescales B when ranks are added, so that the change of
+        rank does not rescale the output.
     dropout : float
         Dropout probability applied to the input before the adapter path.
         Disabled (``p=0.0``) by default.

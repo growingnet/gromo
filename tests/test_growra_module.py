@@ -10,6 +10,7 @@ Tests cover:
 """
 
 import copy
+import itertools
 import math
 import unittest
 from typing import NamedTuple
@@ -3496,16 +3497,19 @@ class TestExtendedForwardPredictsApplyChange(TorchTestCase):
     ``set_scaling_factor(g)`` stores ``g**2`` as the scaling of the optimal
     delta ``ΔB`` and ``g`` as those of the extensions ``A_e`` and ``B_e``.
     ``apply_change(normalization=None)`` then replaces B by ``B - g**2 ΔB``
-    and appends the ranks ``(g A_e, g B_e)``.  With a constant scaling ``s``,
-    the adapter weight ``ΔW = s B A`` becomes ``ΔW' = ΔW + G``, where
-    ``G = s g**2 (B_e A_e - ΔB A)``.
+    and appends the ranks ``(g A_e, g B_e)``.  It also multiplies B by
+    ``s(max(1, r)) / s(r + k)``, which keeps the adapter at the scaling
+    ``s = s(max(1, r))``: the adapter weight ``ΔW = s B A`` becomes
+    ``ΔW' = ΔW + G``, where ``G = s g**2 (B_e A_e - ΔB A)``.
 
     - Without DoRA, the output is ``W x + ΔW' x`` (``GrowingBlock``).
     - With DoRA, ``extended_forward`` gives ``m (W + ΔW + G) / ||W + ΔW||`` and
       ``apply_change`` sets ``m' = m ||W + ΔW'|| / ||W + ΔW||``, so the forward
       after the change, ``m' (W + ΔW') / ||W + ΔW'||``, is the same.
 
-    ``g = 0.7`` distinguishes ``g`` from ``g**2`` and ``s = 2`` a missing ``s``.
+    ``g = 0.7`` distinguishes ``g`` from ``g**2``.  The scaling is either the
+    constant ``s = 2`` (which tells a missing ``s``) or ``s(r) = 2 / sqrt(r)``
+    (RSLoRA-like: ``s(1) = 2``, ``s(2) = sqrt(2)``, then ``s(2 + k)``).
     Rank 0 has no ``ΔB`` (the first ranks); rank 2 has one, with a random B so
     that ``ΔW`` and the DoRA norm are not those of ``W``.  In train mode the
     dropout masks of the two calls are the same (same seed).
@@ -3513,18 +3517,30 @@ class TestExtendedForwardPredictsApplyChange(TorchTestCase):
 
     gamma = 0.7
 
+    @staticmethod
+    def _rank_dependent(rank: int) -> float:
+        return 2.0 / math.sqrt(max(rank, 1))
+
+    def _scalings(self):
+        yield "constant", 2.0
+        yield "rank_dependent", self._rank_dependent
+
     def _factories(self):
-        def linear(rank, use_dora, dropout):
+        def linear(rank, use_dora, dropout, scaling=2.0):
             layer = GrowRALinear(
-                _linear(8, 6), rank, scaling=2.0, dropout=dropout, use_dora=use_dora
+                _linear(8, 6),
+                rank,
+                scaling=scaling,
+                dropout=dropout,
+                use_dora=use_dora,
             )
             return layer, _randn(32, 8)
 
-        def conv2d(rank, use_dora, dropout):
+        def conv2d(rank, use_dora, dropout, scaling=2.0):
             layer = GrowRAConv2d(
                 _conv2d(3, 5, kernel_size=3, padding=1),
                 rank,
-                scaling=2.0,
+                scaling=scaling,
                 dropout=dropout,
                 use_dora=use_dora,
             )
@@ -3533,10 +3549,10 @@ class TestExtendedForwardPredictsApplyChange(TorchTestCase):
         yield "linear", linear
         yield "conv2d", conv2d
 
-    def _pending(self, factory, rank, use_dora, dropout=0.0):
+    def _pending(self, factory, rank, use_dora, dropout=0.0, scaling=2.0):
         """Block with a pending ΔB (rank > 0) and pending extensions."""
         torch.manual_seed(0)
-        block, x = factory(rank, use_dora, dropout)
+        block, x = factory(rank, use_dora, dropout, scaling)
         if rank > 0:
             nn.init.normal_(block.second_layer.weight, std=0.3)
         block.init_computation()
@@ -3564,17 +3580,40 @@ class TestExtendedForwardPredictsApplyChange(TorchTestCase):
         self.assertAllClose(after, predicted, atol=1e-5)
 
     def test_matches_forward_after_apply_change(self):
-        for name, factory in self._factories():
-            for rank in (0, 2):
-                for use_dora in (False, True):
-                    for train in (False, True):
-                        with self.subTest(
-                            layer=name, rank=rank, use_dora=use_dora, train=train
-                        ):
-                            dropout = 0.3 if train else 0.0
-                            block, x = self._pending(factory, rank, use_dora, dropout)
-                            block.train(train)
-                            self._assert_prediction(block, x)
+        cases = itertools.product(
+            self._factories(), self._scalings(), (0, 2), (False, True), (False, True)
+        )
+        for (name, factory), (s_name, scaling), rank, use_dora, train in cases:
+            with self.subTest(
+                layer=name, scaling=s_name, rank=rank, use_dora=use_dora, train=train
+            ):
+                dropout = 0.3 if train else 0.0
+                block, x = self._pending(factory, rank, use_dora, dropout, scaling)
+                block.train(train)
+                self._assert_prediction(block, x)
+
+    def test_rank_dependent_scaling_keeps_the_old_ranks(self):
+        """New ranks with B = 0 (``zero_b``) and no delta: the output is unchanged.
+
+        Without the rescale of B, the old ranks' output would be multiplied by
+        ``s(2 + k) / s(2) = sqrt(2 / (2 + k))``.
+        """
+        for (name, factory), use_dora in itertools.product(
+            self._factories(), (False, True)
+        ):
+            with self.subTest(layer=name, use_dora=use_dora):
+                block, x = self._pending(
+                    factory, 2, use_dora, scaling=self._rank_dependent
+                )
+                with torch.no_grad():
+                    before = block(x)
+                block.apply_change(
+                    scaling_factor=1.0, apply_delta=False, normalization="zero_b"
+                )
+                self.assertGreater(block.rank, 2, "fixture: no rank merged")
+                with torch.no_grad():
+                    after = block(x)
+                self.assertAllClose(after, before, atol=1e-5)
 
     def test_matches_after_normalizing_first(self):
         """``normalize_optimal_updates`` first: the prediction includes the
@@ -3618,3 +3657,49 @@ class TestExtendedForwardPredictsApplyChange(TorchTestCase):
                     block.enable_dora()
                 self.assertFalse(block.use_dora)
                 self.assertIsNone(block.magnitude)
+
+
+class TestStatisticsScaling(TorchTestCase):
+    """The growth statistics see the adapter output at the scaling ``s(max(1, r))``.
+
+    B stores a pre-activity ``z`` for the statistics, and the block output is
+    ``y = W x + s z``.  For ``L = <c, y>`` (so ``dL/dy = c``), the gradient of
+    ``z`` must be ``s(max(1, r)) c``: ``s(r)`` through ``Scaling`` at rank
+    ``r > 0``, and ``s(1)`` at rank 0, where ``z = 0`` and only its gradient
+    carries the factor.  The output must not change.  The scaling
+    ``s(r) = 3 / r`` gives ``s(1) = 3`` and ``s(2) = 1.5``.
+    """
+
+    @staticmethod
+    def _scaling(rank: int) -> float:
+        return 3.0 / max(rank, 1)
+
+    def _blocks(self, rank, use_dora):
+        kw = dict(rank=rank, scaling=self._scaling, use_dora=use_dora)
+        yield "linear", GrowRALinear(_linear(8, 6), **kw), _randn(16, 8)
+        yield (
+            "conv2d",
+            GrowRAConv2d(_conv2d(3, 5, kernel_size=3, padding=1), **kw),
+            _randn(4, 3, 8, 8),
+        )
+
+    def test_pre_activity_gradient(self):
+        for rank, use_dora in itertools.product((0, 2), (False, True)):
+            torch.manual_seed(0)
+            for name, block, x in self._blocks(rank, use_dora):
+                with self.subTest(layer=name, rank=rank, use_dora=use_dora):
+                    if rank > 0:
+                        nn.init.normal_(block.second_layer.weight, std=0.3)
+                    with torch.no_grad():
+                        expected_output = block(x)
+                    block.init_computation()
+                    y = block(x)
+                    c = torch.randn_like(y)
+                    (c * y).sum().backward()
+                    self.assertAllClose(y.detach(), expected_output, atol=1e-6)
+                    self.assertAllClose(
+                        block.second_layer.pre_activity.grad,
+                        self._scaling(max(1, rank)) * c,
+                        atol=1e-6,
+                    )
+                    block.reset_computation()
