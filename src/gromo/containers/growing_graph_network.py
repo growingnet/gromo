@@ -898,72 +898,84 @@ class GrowingGraphNetwork(GrowingContainer):
             assert val_dataloader is not None, (
                 "Validation DataLoader should be given if evaluate is True"
             )
-        # Execute all graph growth options
+        # Execute all graph growth options, isolating structural candidate
+        # additions so mutually opposing directions between parallel nodes
+        # never coexist in self.dag and form a cycle.
         for expansion in actions:
-            # Create a new edge
-            if expansion.type == ExpansionType.NEW_EDGE:
-                if verbose:
-                    print(
-                        f"Adding direct edge from {expansion.previous_node} to {expansion.next_node}"
+            saved_ancestors = {
+                node: set(ancestors) for node, ancestors in self.dag.ancestors.items()
+            }
+            should_stash = False
+            try:
+                # Create a new edge
+                if expansion.type == ExpansionType.NEW_EDGE:
+                    if verbose:
+                        print(
+                            f"Adding direct edge from {expansion.previous_node} to {expansion.next_node}"
+                        )
+
+                    expansion.growth_history = copy.copy(self.growth_history)
+                    expansion.expand()
+                    should_stash = True
+                    expansion.update_growth_history(
+                        self.global_step,
                     )
 
-                expansion.growth_history = copy.copy(self.growth_history)
-                expansion.expand()
-                expansion.update_growth_history(
-                    self.global_step,
-                )
+                    # Update weight of next_node's incoming edge
+                    bott_loss_history = self.update_edge_weights(
+                        expansion=expansion,
+                        bottlenecks=bottleneck,
+                        activities=input_B,
+                        verbose=verbose,
+                    )
 
-                # Update weight of next_node's incoming edge
-                bott_loss_history = self.update_edge_weights(
-                    expansion=expansion,
-                    bottlenecks=bottleneck,
-                    activities=input_B,
-                    verbose=verbose,
-                )
+                # Create/Expand node
+                elif (expansion.type == ExpansionType.NEW_NODE) or (
+                    expansion.type == ExpansionType.EXPANDED_NODE
+                ):
+                    expansion.growth_history = copy.copy(self.growth_history)
+                    expansion.expand()
+                    should_stash = expansion.type == ExpansionType.NEW_NODE
+                    expansion.update_growth_history(
+                        self.global_step,
+                    )
 
-            # Create/Expand node
-            elif (expansion.type == ExpansionType.NEW_NODE) or (
-                expansion.type == ExpansionType.EXPANDED_NODE
-            ):
-                expansion.growth_history = copy.copy(self.growth_history)
-                expansion.expand()
-                expansion.update_growth_history(
-                    self.global_step,
-                )
+                    # Update weights of new edges
+                    bott_loss_history = self.expand_node(
+                        expansion=expansion,
+                        bottlenecks=bottleneck,
+                        activities=input_B,
+                        neuron_selection_threshold=neuron_selection_threshold,
+                        verbose=verbose,
+                    )
+                    if expansion.metrics.get("skip", False):
+                        continue
 
-                # Update weights of new edges
-                bott_loss_history = self.expand_node(
-                    expansion=expansion,
-                    bottlenecks=bottleneck,
-                    activities=input_B,
-                    neuron_selection_threshold=neuron_selection_threshold,
-                    verbose=verbose,
-                )
-                if expansion.metrics.get("skip", False):
-                    continue
+                # Find amplitude factor that minimizes the overall loss
+                if amplitude_factor:
+                    mask = {
+                        "nodes": [expansion.expanding_node],
+                        "edges": expansion.new_edges,
+                    }
+                    self.find_amplitude_factor(dev_dataloader, mask)
+                else:
+                    factor = 1.0
+                self.set_scaling_factor(factor)
 
-            # Find amplitude factor that minimizes the overall loss
-            if amplitude_factor:
-                mask = {
-                    "nodes": [expansion.expanding_node],
-                    "edges": expansion.new_edges,
-                }
-                self.find_amplitude_factor(dev_dataloader, mask)
-            else:
-                factor = 1.0
-            self.set_scaling_factor(factor)
-
-            # Evaluate
-            expansion.metrics["scaling_factor"] = factor
-            expansion.metrics["loss_bott"] = bott_loss_history[-1]
-            if evaluate:
-                expansion.evaluate(
-                    self.dag,
-                    train_dataloader=train_dataloader,
-                    dev_dataloader=dev_dataloader,
-                    val_dataloader=val_dataloader,
-                    loss_fn=self.loss_fn,
-                )
+                # Evaluate
+                expansion.metrics["scaling_factor"] = factor
+                expansion.metrics["loss_bott"] = bott_loss_history[-1]
+                if evaluate:
+                    expansion.evaluate(
+                        self.dag,
+                        train_dataloader=train_dataloader,
+                        dev_dataloader=dev_dataloader,
+                        val_dataloader=val_dataloader,
+                        loss_fn=self.loss_fn,
+                    )
+            finally:
+                if should_stash:
+                    expansion._stash(saved_ancestors=saved_ancestors)
 
     def restrict_action_space(
         self,
@@ -1074,19 +1086,28 @@ class GrowingGraphNetwork(GrowingContainer):
 
         # Make selected nodes and edges non candidate
         if self.chosen_action.dag == self.dag:
+            if self.chosen_action._is_stashed:
+                self.chosen_action._restore(update_ancestors=True)
             self.dag.toggle_node_candidate(
                 self.chosen_action.expanding_node, candidate=False
             )
-            self.dag.toggle_edge_candidate(
-                self.chosen_action.previous_node,
-                self.chosen_action.next_node,
-                candidate=False,
-            )
+            if self.chosen_action.type == ExpansionType.NEW_EDGE:
+                assert (
+                    self.chosen_action.previous_node is not None
+                    and self.chosen_action.next_node is not None
+                )
+                self.dag.toggle_edge_candidate(
+                    self.chosen_action.previous_node,
+                    self.chosen_action.next_node,
+                    candidate=False,
+                )
 
             # Discard unused edges or nodes
             for option in options:
                 if option != self.chosen_action:
-                    if option.type == ExpansionType.NEW_EDGE:
+                    if option._is_stashed:
+                        option._discard_stash()
+                    elif option.type == ExpansionType.NEW_EDGE:
                         self.dag.remove_edge(option.previous_node, option.next_node)
                     elif option.type == ExpansionType.NEW_NODE:
                         self.dag.remove_node(option.expanding_node)
@@ -1099,6 +1120,9 @@ class GrowingGraphNetwork(GrowingContainer):
             expanding_node = self.chosen_action.adjacent_expanding_node
         else:
             expanding_node = None
+
+        for stashed in list(self.dag._stashed_expansions):
+            stashed._discard_stash()
 
         # Delete updates based on mask
         for prev_node, next_node in self.dag.edges:

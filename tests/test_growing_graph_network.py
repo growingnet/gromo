@@ -1,7 +1,9 @@
 import copy
+import math
 import unittest
 import unittest.mock
 
+import networkx as nx
 import torch
 from torch.nn.functional import one_hot
 
@@ -783,6 +785,357 @@ class TestGrowingGraphNetwork(TorchTestCase):
             self.net.update_computation(position_mask=mask)
         mocked.assert_called_once()
         self.assertIs(mocked.call_args.kwargs["position_mask"], mask)
+
+    def _seed_torch(self, seed: int) -> None:
+        """Seed PyTorch RNG and restore the original state on test cleanup."""
+        rng_state = torch.random.get_rng_state()
+        self.addCleanup(torch.random.set_rng_state, rng_state)
+        torch.manual_seed(seed)
+
+    def _build_parallel_graph_network(
+        self,
+        node_names: tuple[str, ...] = ("left", "right"),
+        layer_type: str = "linear",
+        loss_fn: torch.nn.Module | None = None,
+        neuron_epochs: int = 2,
+    ) -> GrowingGraphNetwork:
+        """Build a GrowingGraphNetwork with parallel hidden nodes between root and end."""
+        is_conv = layer_type == "convolution"
+        net = GrowingGraphNetwork(
+            in_features=3 if is_conv else 4,
+            out_features=2 if is_conv else 3,
+            loss_fn=loss_fn
+            if loss_fn is not None
+            else (torch.nn.MSELoss() if is_conv else torch.nn.CrossEntropyLoss()),
+            neurons=2,
+            neuron_epochs=neuron_epochs,
+            neuron_lrate=1e-3,
+            neuron_batch_size=8 if is_conv else 64,
+            layer_type=layer_type,
+            input_shape=(5, 5) if is_conv else None,
+            device=str(global_device()),
+        )
+        for name in node_names:
+            if is_conv:
+                net.dag.add_node_with_two_edges(
+                    net.dag.root,
+                    name,
+                    net.dag.end,
+                    node_attributes={
+                        "type": "convolution",
+                        "size": 2,
+                        "activation": "selu",
+                        "kernel_size": (3, 3),
+                        "shape": (5, 5),
+                    },
+                    edge_attributes={"kernel_size": (3, 3)},
+                )
+            else:
+                net.dag.add_node_with_two_edges(
+                    net.dag.root,
+                    name,
+                    net.dag.end,
+                    node_attributes={"type": "linear", "size": 3, "activation": "selu"},
+                )
+            net.dag.toggle_node_candidate(name, candidate=False)
+        return net
+
+    def test_execute_expansions_parallel_nodes_stays_acyclic(self) -> None:
+        """Expanding all candidates on a DAG with parallel nodes must not form a cycle."""
+        self._seed_torch(0)
+        x = torch.randn(32, 4, device=global_device())
+        y = torch.randint(0, 3, (32,), device=global_device())
+        loader = torch.utils.data.DataLoader(
+            torch.utils.data.TensorDataset(x, y), batch_size=32
+        )
+        net = self._build_parallel_graph_network(neuron_epochs=1)
+        dag = net.dag
+        actions = dag.define_next_actions()
+        self.assertEqual(len(actions), 10)
+
+        bottleneck, activities = dag.calculate_bottleneck(
+            actions, loader, torch.nn.CrossEntropyLoss()
+        )
+        with self.assertMaybeWarns(
+            UserWarning, "Initializing zero-element tensors is a no-op"
+        ):
+            net.execute_expansions(
+                actions,
+                bottleneck,
+                activities,
+                amplitude_factor=False,
+                evaluate=True,
+                train_dataloader=loader,
+                dev_dataloader=loader,
+                val_dataloader=loader,
+            )
+
+        self.assertTrue(nx.is_directed_acyclic_graph(dag))
+        self.assertNotIn("right", dag.ancestors["left"])
+        self.assertNotIn("left", dag.ancestors["right"])
+        for action in actions:
+            for key in (
+                "loss_train",
+                "loss_dev",
+                "loss_val",
+                "acc_train",
+                "acc_dev",
+                "acc_val",
+                "nb_params",
+                "BIC",
+                "scaling_factor",
+                "loss_bott",
+            ):
+                self.assertIn(key, action.metrics)
+                self.assertTrue(math.isfinite(action.metrics[key]))
+
+    def test_parallel_nodes_selection_and_forward_parity_all_directions(self) -> None:
+        """Each candidate direction on a parallel-node DAG installs with matching forward output."""
+        self._seed_torch(0)
+        x = torch.randn(32, 4, device=global_device())
+        y = torch.randint(0, 3, (32,), device=global_device())
+        loader = torch.utils.data.DataLoader(
+            torch.utils.data.TensorDataset(x, y), batch_size=32
+        )
+
+        # Cover both directions for NEW_EDGE, both directions for NEW_NODE, and EXPANDED_NODE.
+        target_specs = [
+            (ExpansionType.NEW_EDGE, "left", "right", None),
+            (ExpansionType.NEW_EDGE, "right", "left", None),
+            (ExpansionType.NEW_NODE, "left", "right", None),
+            (ExpansionType.NEW_NODE, "right", "left", None),
+            (ExpansionType.EXPANDED_NODE, None, None, "left"),
+        ]
+        for exp_type, prev_node, next_node, exp_node in target_specs:
+            with self.subTest(
+                exp_type=exp_type,
+                prev_node=prev_node,
+                next_node=next_node,
+                exp_node=exp_node,
+            ):
+                torch.manual_seed(0)
+                net = self._build_parallel_graph_network(neuron_epochs=2)
+                actions = net.dag.define_next_actions()
+                bottleneck, activities = net.dag.calculate_bottleneck(
+                    actions, loader, torch.nn.CrossEntropyLoss()
+                )
+                with self.assertMaybeWarns(
+                    UserWarning, "Initializing zero-element tensors is a no-op"
+                ):
+                    net.execute_expansions(
+                        actions,
+                        bottleneck,
+                        activities,
+                        amplitude_factor=False,
+                        evaluate=True,
+                        train_dataloader=loader,
+                        dev_dataloader=loader,
+                        val_dataloader=loader,
+                    )
+
+                target = next(
+                    a
+                    for a in actions
+                    if a.type == exp_type
+                    and a.previous_node == prev_node
+                    and a.next_node == next_node
+                    and (exp_node is None or a.expanding_node == exp_node)
+                )
+                scored_loss = target.metrics["loss_val"]
+                net.set_scaling_factor(1.0)
+                with torch.no_grad():
+                    ext_pred, _ = net.extended_forward(x, mask=target.create_mask())
+                    ext_loss = torch.nn.CrossEntropyLoss()(ext_pred, y).item()
+                self.assertAlmostEqual(ext_loss, scored_loss, places=5)
+
+                for action in actions:
+                    action.metrics["loss_val"] = 0.0 if action is target else 1e9
+                net.choose_growth_best_action(actions)
+                net.apply_change()
+
+                self.assertTrue(nx.is_directed_acyclic_graph(net.dag))
+                self.assertEqual(len(net.dag._stashed_expansions), 0)
+                with torch.no_grad():
+                    installed_pred = net(x)
+                self.assertAllClose(installed_pred, ext_pred, atol=1e-5)
+
+                # Confirm a second growth step also succeeds on the updated DAG.
+                actions_step2 = net.dag.define_next_actions()
+                b2, act2 = net.dag.calculate_bottleneck(
+                    actions_step2, loader, torch.nn.CrossEntropyLoss()
+                )
+                with self.assertMaybeWarns(
+                    UserWarning, "Initializing zero-element tensors is a no-op"
+                ):
+                    net.execute_expansions(
+                        actions_step2,
+                        b2,
+                        act2,
+                        amplitude_factor=False,
+                        evaluate=True,
+                        train_dataloader=loader,
+                        dev_dataloader=loader,
+                        val_dataloader=loader,
+                    )
+                self.assertTrue(nx.is_directed_acyclic_graph(net.dag))
+
+    def test_execute_expansions_three_parallel_nodes_no_cycle(self) -> None:
+        """Three parallel nodes (potential 3-cycles a->b->c->a) evaluate and select cleanly."""
+        self._seed_torch(1)
+        x = torch.randn(32, 4, device=global_device())
+        y = torch.randint(0, 3, (32,), device=global_device())
+        loader = torch.utils.data.DataLoader(
+            torch.utils.data.TensorDataset(x, y), batch_size=32
+        )
+        net = self._build_parallel_graph_network(
+            node_names=("a", "b", "c"), neuron_epochs=1
+        )
+        actions = net.dag.define_next_actions()
+        self.assertEqual(len(actions), 21)
+
+        bottleneck, activities = net.dag.calculate_bottleneck(
+            actions, loader, torch.nn.CrossEntropyLoss()
+        )
+        with self.assertMaybeWarns(
+            UserWarning, "Initializing zero-element tensors is a no-op"
+        ):
+            net.execute_expansions(
+                actions,
+                bottleneck,
+                activities,
+                amplitude_factor=False,
+                evaluate=True,
+                train_dataloader=loader,
+                dev_dataloader=loader,
+                val_dataloader=loader,
+            )
+
+        self.assertTrue(nx.is_directed_acyclic_graph(net.dag))
+        for action in actions:
+            self.assertTrue(math.isfinite(action.metrics["loss_val"]))
+        net.choose_growth_best_action(actions)
+        net.apply_change()
+        self.assertTrue(nx.is_directed_acyclic_graph(net.dag))
+        self.assertEqual(net(x).shape, (32, 3))
+
+    def test_execute_expansions_parallel_nodes_deferred_evaluation(self) -> None:
+        """Deferred evaluation (evaluate=False) supports scaling and masked forward on stashed actions."""
+        self._seed_torch(3)
+        x = torch.randn(32, 4, device=global_device())
+        y = torch.randint(0, 3, (32,), device=global_device())
+        loader = torch.utils.data.DataLoader(
+            torch.utils.data.TensorDataset(x, y), batch_size=32
+        )
+        net = self._build_parallel_graph_network(neuron_epochs=2)
+        actions = net.dag.define_next_actions()
+        bottleneck, activities = net.dag.calculate_bottleneck(
+            actions, loader, torch.nn.CrossEntropyLoss()
+        )
+        with self.assertMaybeWarns(
+            UserWarning, "Initializing zero-element tensors is a no-op"
+        ):
+            net.execute_expansions(
+                actions,
+                bottleneck,
+                activities,
+                amplitude_factor=False,
+                evaluate=False,
+            )
+
+        self.assertTrue(nx.is_directed_acyclic_graph(net.dag))
+        for action in actions:
+            net.set_scaling_factor(0.5)
+            with torch.no_grad():
+                pred_half, _ = net.extended_forward(x, mask=action.create_mask())
+            net.set_scaling_factor(1.0)
+            with torch.no_grad():
+                pred_full, _ = net.extended_forward(x, mask=action.create_mask())
+            self.assertFalse(torch.allclose(pred_half, pred_full))
+            action.evaluate(
+                net.dag,
+                train_dataloader=loader,
+                dev_dataloader=loader,
+                val_dataloader=loader,
+                loss_fn=torch.nn.CrossEntropyLoss(),
+            )
+            self.assertTrue(math.isfinite(action.metrics["loss_val"]))
+            self.assertGreater(action.metrics["nb_params"], 0)
+
+        self.assertTrue(nx.is_directed_acyclic_graph(net.dag))
+        net.choose_growth_best_action(actions)
+        net.apply_change()
+        self.assertTrue(nx.is_directed_acyclic_graph(net.dag))
+        self.assertEqual(len(net.dag._stashed_expansions), 0)
+
+    def test_execute_expansions_parallel_nodes_conv2d(self) -> None:
+        """Conv2d parallel-node DAG evaluates all candidates and selects without cycles."""
+        self._seed_torch(2)
+        x = torch.randn(8, 3, 5, 5, device=global_device())
+        y = torch.randn(8, 2, 5, 5, device=global_device())
+        loader = torch.utils.data.DataLoader(
+            torch.utils.data.TensorDataset(x, y), batch_size=8
+        )
+        net = self._build_parallel_graph_network(
+            layer_type="convolution", loss_fn=torch.nn.MSELoss(), neuron_epochs=1
+        )
+        actions = net.dag.define_next_actions()
+        bottleneck, activities = net.dag.calculate_bottleneck(
+            actions, loader, torch.nn.MSELoss()
+        )
+        with self.assertMaybeWarns(UserWarning):
+            net.execute_expansions(
+                actions,
+                bottleneck,
+                activities,
+                amplitude_factor=False,
+                evaluate=True,
+                train_dataloader=loader,
+                dev_dataloader=loader,
+                val_dataloader=loader,
+            )
+
+        self.assertTrue(nx.is_directed_acyclic_graph(net.dag))
+        for action in actions:
+            self.assertTrue(math.isfinite(action.metrics["loss_val"]))
+        net.choose_growth_best_action(actions)
+        net.apply_change()
+        self.assertTrue(nx.is_directed_acyclic_graph(net.dag))
+        self.assertEqual(net(x).shape, (8, 2, 5, 5))
+
+    def test_execute_expansions_skipped_new_node_stays_acyclic_and_clears_on_delete(
+        self,
+    ) -> None:
+        """Skipped NEW_NODE candidates are still detached and delete_update clears stashes."""
+        self._seed_torch(4)
+        x = torch.randn(32, 4, device=global_device())
+        y = torch.randint(0, 3, (32,), device=global_device())
+        loader = torch.utils.data.DataLoader(
+            torch.utils.data.TensorDataset(x, y), batch_size=32
+        )
+        net = self._build_parallel_graph_network(neuron_epochs=1)
+        actions = net.dag.define_next_actions()
+        bottleneck, activities = net.dag.calculate_bottleneck(
+            actions, loader, torch.nn.CrossEntropyLoss()
+        )
+        with self.assertMaybeWarns(
+            UserWarning, "Initializing zero-element tensors is a no-op"
+        ):
+            net.execute_expansions(
+                actions,
+                bottleneck,
+                activities,
+                amplitude_factor=False,
+                evaluate=True,
+                neuron_selection_threshold=float("inf"),
+                train_dataloader=loader,
+                dev_dataloader=loader,
+                val_dataloader=loader,
+            )
+
+        self.assertTrue(nx.is_directed_acyclic_graph(net.dag))
+        self.assertGreater(len(net.dag._stashed_expansions), 0)
+        net.delete_update()
+        self.assertEqual(len(net.dag._stashed_expansions), 0)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 import unittest
 import unittest.mock
 
+import networkx as nx
 import torch
 
 from gromo.containers.growing_dag import (
@@ -1852,6 +1853,80 @@ class TestGrowingDAG(TorchTestCase):
             loss_fn=loss_fn,
         )
         self.assertEqual(expansion.metrics["loss_dev"], new_edge_loss)
+
+    def test_expanded_node_ignores_candidate_edges_and_stash_lifecycle(self) -> None:
+        """EXPANDED_NODE ignores candidate edges, and masked forward/stash work on parallel nodes."""
+        start, end = self.dag.root, self.dag.end
+        for name in ("left", "right"):
+            self.dag.add_node_with_two_edges(
+                start, name, end, node_attributes=self.init_node_attributes
+            )
+            self.dag.toggle_node_candidate(name, candidate=False)
+
+        lr_edge = Expansion(
+            self.dag,
+            exp_type=ExpansionType.NEW_EDGE,
+            previous_node="left",
+            next_node="right",
+        )
+        rl_edge = Expansion(
+            self.dag,
+            exp_type=ExpansionType.NEW_EDGE,
+            previous_node="right",
+            next_node="left",
+        )
+        lr_node = Expansion(
+            self.dag,
+            exp_type=ExpansionType.NEW_NODE,
+            expanding_node="3@_a",
+            previous_node="left",
+            next_node="right",
+            node_attributes=self.init_node_attributes,
+        )
+        expand_left = Expansion(
+            self.dag,
+            exp_type=ExpansionType.EXPANDED_NODE,
+            expanding_node="left",
+        )
+
+        # Manually expand both conflicting directions into the same DAG.
+        lr_edge.expand()
+        rl_edge.expand()
+
+        # EXPANDED_NODE("left") must ignore both candidate edges.
+        self.assertEqual(expand_left.previous_nodes, [start])
+        self.assertEqual(expand_left.next_nodes, [end])
+        self.assertEqual(expand_left.new_edges, [(start, "left"), ("left", end)])
+        self.assertEqual(expand_left.in_edges, [self.dag.get_edge_module(start, "left")])
+        self.assertEqual(expand_left.out_edges, [self.dag.get_edge_module("left", end)])
+
+        # Masked extended_forward still succeeds on each direction without cycle error.
+        x = torch.rand((8, self.in_features), device=global_device())
+        out_lr, _ = self.dag.extended_forward(x, mask=lr_edge.create_mask())
+        out_rl, _ = self.dag.extended_forward(x, mask=rl_edge.create_mask())
+        self.assertEqual(out_lr.shape, (8, self.out_features))
+        self.assertEqual(out_rl.shape, (8, self.out_features))
+
+        # Stash / inspect / delete lifecycle for NEW_EDGE and NEW_NODE.
+        lr_edge_mod = self.dag.get_edge_module("left", "right")
+        lr_edge._stash()
+        rl_edge._stash()
+        self.assertTrue(nx.is_directed_acyclic_graph(self.dag))
+        self.assertEqual(lr_edge.in_edges, [lr_edge_mod])
+        self.assertEqual(lr_edge.out_edges, [lr_edge_mod])
+        rl_edge.delete()
+        self.assertFalse(rl_edge._is_stashed)
+
+        lr_node.expand()
+        in_mod = self.dag.get_edge_module("left", "3@_a")
+        out_mod = self.dag.get_edge_module("3@_a", "right")
+        lr_node._stash()
+        self.assertEqual(lr_node.in_edges, [in_mod])
+        self.assertEqual(lr_node.out_edges, [out_mod])
+        self.dag.delete_update()
+        self.assertEqual(len(self.dag._stashed_expansions), 0)
+        self.assertFalse(lr_edge._is_stashed)
+        self.assertFalse(lr_node._is_stashed)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 import copy
 import warnings
 from collections import deque
+from collections.abc import Sized
 from enum import Enum
 from typing import Any, Callable, Iterator, Mapping
 
@@ -32,6 +33,26 @@ from gromo.utils.utils import (
 
 
 supported_layer_types = ["linear", "convolution"]
+
+
+def _value_in_mask(value: Any, mask_values: Any) -> bool:
+    """Check whether a node or edge identifier is present in a mask collection
+
+    Parameters
+    ----------
+    value : Any
+        node or edge identifier to check
+    mask_values : Any
+        collection of allowed values or a single node name string
+
+    Returns
+    -------
+    bool
+        whether ``value`` matches ``mask_values``
+    """
+    if isinstance(mask_values, str):
+        return value == mask_values
+    return value in mask_values
 
 
 class GrowingDAG(nx.DiGraph, GrowingContainer):
@@ -127,6 +148,7 @@ class GrowingDAG(nx.DiGraph, GrowingContainer):
         edge_attributes = DAG_parameters.get("edge_attributes", {})
         node_attributes = DAG_parameters.get("node_attributes", {})
         self.ancestors = {}
+        self._stashed_expansions: list["Expansion"] = []
 
         self.add_edges_from(edges)
         self.update_nodes(self.nodes, node_attributes)
@@ -141,6 +163,18 @@ class GrowingDAG(nx.DiGraph, GrowingContainer):
         Reference all growable layers of the dag as all the edges and nodes
         """
         self._growing_layers = self.get_all_edge_modules() + self.get_all_node_modules()
+
+    def set_scaling_factor(self, factor: float) -> None:
+        """Assign scaling factor to all active and stashed growing layers
+
+        Parameters
+        ----------
+        factor : float
+            scaling factor
+        """
+        super().set_scaling_factor(factor)
+        for expansion in self._stashed_expansions:
+            expansion._set_stashed_scaling_factor(factor)
 
     def init_computation(self, accumulation_dtype: torch.dtype | None = None) -> None:
         """Initialize statistics computations for all nodes
@@ -268,6 +302,8 @@ class GrowingDAG(nx.DiGraph, GrowingContainer):
 
     def delete_update(self):
         """Delete tensor updates for all nodes"""
+        for expansion in list(self._stashed_expansions):
+            expansion._discard_stash()
         for node_module in self.get_all_node_modules():
             node_module.delete_update(include_previous=True)
 
@@ -1528,68 +1564,88 @@ class GrowingDAG(nx.DiGraph, GrowingContainer):
         """
         if verbose:
             print("\nExtended Forward DAG...")
-        output: dict[str, tuple[torch.Tensor, torch.Tensor]] = {self.root: (x, x_ext)}
-        for node in nx.topological_sort(self):
-            # Check if node is a candidate node and is not present in the mask
-            if self.is_node_candidate(node) and node not in mask.get("nodes", {}):
-                continue
-            if verbose:
-                print(f"{node=}")
-            for previous_node in self.predecessors(node):
-                # Check if previous_node is a candidate node and is not present in the mask
-                if self.is_node_candidate(
-                    previous_node
-                ) and previous_node not in mask.get("nodes", {}):
-                    continue
-                # Check if (previous_node, node) is a candidate edge and is not present in the mask
-                if self.is_edge_candidate(previous_node, node) and (
-                    previous_node,
-                    node,
-                ) not in mask.get("edges", {}):
-                    continue
-                module = self.get_edge_module(previous_node, node)
-                if verbose:
-                    print("\t-->", module.name, module)
-                module_input = output[previous_node]
-                # Perform extended_forward on the edge layer
-                # if node in mask extend the output, if previous_node in mask extend the input
-                activity, activity_ext = module.extended_forward(
-                    *module_input,
-                    use_optimal_delta=True,
-                    use_extended_input=previous_node in mask.get("nodes", []),
-                    use_extended_output=node in mask.get("nodes", []),
-                )
-                # activity_ext = (
-                #     activity_ext
-                #     if activity_ext is not None
-                #     else torch.empty(0, x.shape[0], module.out_features, device=self.device)
-                # )
-
-                assert activity.shape[1] == self.nodes[node]["size"]
-
-                if node in output:
-                    output[node] = (
-                        output[node][0].add(activity),
-                        (
-                            output[node][1].add(activity_ext)
-                            if output[node][1] is not None
-                            else activity_ext
-                        ),
+        active_mask = mask or {}
+        matched_stashed = [
+            expansion
+            for expansion in self._stashed_expansions
+            if expansion._matches_mask(active_mask)
+        ]
+        for expansion in matched_stashed:
+            expansion._restore(update_ancestors=False)
+        try:
+            mask_nodes = active_mask.get("nodes", ())
+            mask_edges = active_mask.get("edges", ())
+            active_nodes = [
+                node
+                for node in self.nodes
+                if not self.is_node_candidate(node) or _value_in_mask(node, mask_nodes)
+            ]
+            active_node_set = set(active_nodes)
+            active_graph = nx.DiGraph()
+            active_graph.add_nodes_from(active_nodes)
+            active_graph.add_edges_from(
+                (prev_node, next_node)
+                for prev_node, next_node in self.edges
+                if prev_node in active_node_set
+                and next_node in active_node_set
+                and (
+                    not self.is_edge_candidate(prev_node, next_node)
+                    or (
+                        not isinstance(mask_edges, str)
+                        and (prev_node, next_node) in mask_edges
                     )
-                else:
-                    output[node] = (activity, activity_ext)
-            # Pass through node
-            merge_module = self.get_node_module(node)
-            if verbose:
-                print("\t-->", merge_module)
-
-            output[node] = (
-                merge_module(output[node][0]),
-                merge_module(output[node][1]),
+                )
             )
-        if verbose:
-            print()
-        return output[self.end]
+            output: dict[str, tuple[torch.Tensor, torch.Tensor | None]] = {
+                self.root: (x, x_ext)
+            }
+            for node in nx.topological_sort(active_graph):
+                if verbose:
+                    print(f"{node=}")
+                for previous_node in active_graph.predecessors(node):
+                    module = self.get_edge_module(previous_node, node)
+                    if verbose:
+                        print("\t-->", module.name, module)
+                    module_input = output[previous_node]
+                    # Perform extended_forward on the edge layer
+                    # if node in mask extend the output, if previous_node in mask extend the input
+                    activity, activity_ext = module.extended_forward(
+                        *module_input,
+                        use_optimal_delta=True,
+                        use_extended_input=_value_in_mask(previous_node, mask_nodes),
+                        use_extended_output=_value_in_mask(node, mask_nodes),
+                    )
+
+                    assert activity.shape[1] == self.nodes[node]["size"]
+
+                    if node in output:
+                        prev_activity, prev_activity_ext = output[node]
+                        if prev_activity_ext is not None and activity_ext is not None:
+                            merged_ext: torch.Tensor | None = prev_activity_ext.add(
+                                activity_ext
+                            )
+                        elif prev_activity_ext is not None:
+                            merged_ext = prev_activity_ext
+                        else:
+                            merged_ext = activity_ext
+                        output[node] = (prev_activity.add(activity), merged_ext)
+                    else:
+                        output[node] = (activity, activity_ext)
+                # Pass through node
+                merge_module = self.get_node_module(node)
+                if verbose:
+                    print("\t-->", merge_module)
+
+                output[node] = (
+                    merge_module(output[node][0]),
+                    merge_module(output[node][1]),
+                )
+            if verbose:
+                print()
+            return output[self.end]
+        finally:
+            for expansion in reversed(matched_stashed):
+                expansion._stash(saved_ancestors=None)
 
     # Parameters
 
@@ -1833,6 +1889,7 @@ class Expansion:
 
         self.edge_attributes = edge_attributes
         self.node_attributes = node_attributes
+        self._stashed_state: dict[str, Any] | None = None
 
         if self.type == ExpansionType.NEW_EDGE:
             if self.previous_node is None or self.next_node is None:
@@ -1879,10 +1936,13 @@ class Expansion:
         if self.type == ExpansionType.NEW_EDGE or self.type == ExpansionType.NEW_NODE:
             return [self.previous_node]  # type: ignore
         else:  # Expand existing node
+            expanding_node = self.expanding_node
+            assert expanding_node is not None
             return [
                 n
-                for n in self.dag.predecessors(self.expanding_node)
+                for n in self.dag.predecessors(expanding_node)
                 if not self.dag.is_node_candidate(n)
+                and not self.dag.is_edge_candidate(n, expanding_node)
             ]
 
     @property
@@ -1897,10 +1957,13 @@ class Expansion:
         if self.type == ExpansionType.NEW_EDGE or self.type == ExpansionType.NEW_NODE:
             return [self.next_node]  # type: ignore
         else:
+            expanding_node = self.expanding_node
+            assert expanding_node is not None
             return [
                 n
-                for n in self.dag.successors(self.expanding_node)
+                for n in self.dag.successors(expanding_node)
                 if not self.dag.is_node_candidate(n)
+                and not self.dag.is_edge_candidate(expanding_node, n)
             ]
 
     @property
@@ -1924,12 +1987,14 @@ class Expansion:
                 in_edge
                 for in_edge in self.dag.in_edges(self.expanding_node)
                 if not self.dag.is_node_candidate(in_edge[0])
+                and not self.dag.is_edge_candidate(*in_edge)
             ]
             new_edges.extend(
                 [
                     out_edge
                     for out_edge in self.dag.out_edges(self.expanding_node)
                     if not self.dag.is_node_candidate(out_edge[1])
+                    and not self.dag.is_edge_candidate(*out_edge)
                 ]
             )
             return new_edges
@@ -1944,8 +2009,12 @@ class Expansion:
             new input edge modules
         """
         if self.type == ExpansionType.NEW_EDGE:
+            if self._stashed_state is not None:
+                return [self._stashed_state["edge_data"]["module"]]
             return self.dag.get_edge_modules([(self.previous_node, self.next_node)])
         elif self.type == ExpansionType.NEW_NODE:
+            if self._stashed_state is not None:
+                return [self._stashed_state["in_edge_data"]["module"]]
             return self.dag.get_edge_modules([(self.previous_node, self.expanding_node)])
         else:
             return self.dag.get_edge_modules(
@@ -1953,6 +2022,7 @@ class Expansion:
                     in_edge
                     for in_edge in self.dag.in_edges(self.expanding_node)
                     if not self.dag.is_node_candidate(in_edge[0])
+                    and not self.dag.is_edge_candidate(*in_edge)
                 ]
             )
 
@@ -1966,8 +2036,12 @@ class Expansion:
             new output edge modules
         """
         if self.type == ExpansionType.NEW_EDGE:
+            if self._stashed_state is not None:
+                return [self._stashed_state["edge_data"]["module"]]
             return self.dag.get_edge_modules([(self.previous_node, self.next_node)])
         elif self.type == ExpansionType.NEW_NODE:
+            if self._stashed_state is not None:
+                return [self._stashed_state["out_edge_data"]["module"]]
             return self.dag.get_edge_modules([(self.expanding_node, self.next_node)])
         else:
             return self.dag.get_edge_modules(
@@ -1975,11 +2049,14 @@ class Expansion:
                     out_edge
                     for out_edge in self.dag.out_edges(self.expanding_node)
                     if not self.dag.is_node_candidate(out_edge[1])
+                    and not self.dag.is_edge_candidate(*out_edge)
                 ]
             )
 
     def expand(self) -> None:
         """Create new edge or node on the enclosed GrowingDAG"""
+        if self._is_stashed:
+            self._discard_stash()
         if self.type == ExpansionType.NEW_EDGE:
             self.dag.add_direct_edge(
                 self.previous_node,
@@ -2001,9 +2078,219 @@ class Expansion:
             )  # type: ignore
             self.dag.toggle_node_candidate(self.expanding_node, candidate=True)
 
+    @property
+    def _is_stashed(self) -> bool:
+        """Whether this candidate's graph additions are currently detached from the DAG
+
+        Returns
+        -------
+        bool
+            True if the candidate is currently stashed off ``self.dag``
+        """
+        return self._stashed_state is not None
+
+    def _matches_mask(self, mask: dict) -> bool:
+        """Check whether an extended-forward mask activates this stashed candidate
+
+        Parameters
+        ----------
+        mask : dict
+            extension mask with optional ``"nodes"`` and ``"edges"`` entries
+
+        Returns
+        -------
+        bool
+            True if this candidate is selected by ``mask``
+        """
+        if self.type == ExpansionType.NEW_NODE:
+            return _value_in_mask(self.expanding_node, mask.get("nodes", ()))
+        if self.type == ExpansionType.NEW_EDGE:
+            mask_edges = mask.get("edges", ())
+            return (
+                not isinstance(mask_edges, str)
+                and (self.previous_node, self.next_node) in mask_edges
+            )
+        return False
+
+    def _set_stashed_scaling_factor(self, factor: float) -> None:
+        """Update scaling factors on edge modules held in the stash
+
+        Parameters
+        ----------
+        factor : float
+            scaling factor
+        """
+        if self._stashed_state is None:
+            return
+        if self.type == ExpansionType.NEW_EDGE:
+            edge_modules = [self._stashed_state["edge_data"]["module"]]
+        elif self.type == ExpansionType.NEW_NODE:
+            edge_modules = [
+                self._stashed_state["in_edge_data"]["module"],
+                self._stashed_state["out_edge_data"]["module"],
+            ]
+        else:
+            edge_modules = []
+        for edge_module in edge_modules:
+            edge_module.scaling_factor = factor
+            edge_module.output_extension_scaling = factor
+
+    def _stash(self, saved_ancestors: dict[str, set[str]] | None = None) -> None:
+        """Detach candidate node/edges from the DAG while keeping their fitted modules
+
+        Parameters
+        ----------
+        saved_ancestors : dict[str, set[str]] | None
+            ancestor mapping to restore on ``self.dag`` after detaching, by default None
+        """
+        if self.type == ExpansionType.NEW_EDGE:
+            assert self.previous_node is not None and self.next_node is not None
+            edge = (self.previous_node, self.next_node)
+            if edge not in self.dag.edges:
+                return
+            edge_data = dict(self.dag[self.previous_node][self.next_node])
+            edge_module = edge_data["module"]
+            prev_node_module = self.dag.get_node_module(self.previous_node)
+            next_node_module = self.dag.get_node_module(self.next_node)
+            if edge_module in prev_node_module.next_modules:
+                prev_node_module.next_modules.remove(edge_module)
+                prev_node_module.update_size()
+            if edge_module in next_node_module.previous_modules:
+                next_node_module.previous_modules.remove(edge_module)
+                next_node_module.update_size()
+            edge_module.previous_module = None
+            edge_module.next_module = None
+            nx.DiGraph.remove_edge(self.dag, *edge)
+            self.dag._modules.pop(str(edge), None)
+            self._stashed_state = {"edge_data": edge_data}
+        elif self.type == ExpansionType.NEW_NODE:
+            assert (
+                self.expanding_node is not None
+                and self.previous_node is not None
+                and self.next_node is not None
+            )
+            if self.expanding_node not in self.dag.nodes:
+                return
+            in_edge = (self.previous_node, self.expanding_node)
+            out_edge = (self.expanding_node, self.next_node)
+            node_data = dict(self.dag.nodes[self.expanding_node])
+            in_edge_data = dict(self.dag[self.previous_node][self.expanding_node])
+            out_edge_data = dict(self.dag[self.expanding_node][self.next_node])
+            in_edge_module = in_edge_data["module"]
+            out_edge_module = out_edge_data["module"]
+            prev_node_module = self.dag.get_node_module(self.previous_node)
+            next_node_module = self.dag.get_node_module(self.next_node)
+            if in_edge_module in prev_node_module.next_modules:
+                prev_node_module.next_modules.remove(in_edge_module)
+                prev_node_module.update_size()
+            if out_edge_module in next_node_module.previous_modules:
+                next_node_module.previous_modules.remove(out_edge_module)
+                next_node_module.update_size()
+            in_edge_module.previous_module = None
+            out_edge_module.next_module = None
+            nx.DiGraph.remove_node(self.dag, self.expanding_node)
+            self.dag._modules.pop(str(in_edge), None)
+            self.dag._modules.pop(str(out_edge), None)
+            self.dag._modules.pop(self.expanding_node, None)
+            self._stashed_state = {
+                "node_data": node_data,
+                "in_edge_data": in_edge_data,
+                "out_edge_data": out_edge_data,
+            }
+        else:
+            return
+
+        if saved_ancestors is not None:
+            self.dag.ancestors = {
+                node: set(ancestors) for node, ancestors in saved_ancestors.items()
+            }
+        self.dag.set_growing_layers()
+        if self not in self.dag._stashed_expansions:
+            self.dag._stashed_expansions.append(self)
+
+    def _restore(self, update_ancestors: bool = True) -> None:
+        """Re-attach a stashed candidate's node/edges and modules onto the DAG
+
+        Parameters
+        ----------
+        update_ancestors : bool
+            whether to recompute ``self.dag.ancestors`` after re-attaching,
+            by default True
+        """
+        if self._stashed_state is None:
+            return
+        state = self._stashed_state
+        self._stashed_state = None
+        if self in self.dag._stashed_expansions:
+            self.dag._stashed_expansions.remove(self)
+
+        if self.type == ExpansionType.NEW_EDGE:
+            assert self.previous_node is not None and self.next_node is not None
+            edge = (self.previous_node, self.next_node)
+            edge_data = state["edge_data"]
+            edge_module = edge_data["module"]
+            self.dag.add_edge(self.previous_node, self.next_node, **edge_data)
+            self.dag._modules[str(edge)] = edge_module
+            prev_node_module = self.dag.get_node_module(self.previous_node)
+            next_node_module = self.dag.get_node_module(self.next_node)
+            edge_module.previous_module = prev_node_module
+            edge_module.next_module = next_node_module
+            if edge_module not in prev_node_module.next_modules:
+                prev_node_module.next_modules.append(edge_module)
+            if edge_module not in next_node_module.previous_modules:
+                next_node_module.previous_modules.append(edge_module)
+            prev_node_module.update_size()
+            next_node_module.update_size()
+        elif self.type == ExpansionType.NEW_NODE:
+            assert (
+                self.expanding_node is not None
+                and self.previous_node is not None
+                and self.next_node is not None
+            )
+            in_edge = (self.previous_node, self.expanding_node)
+            out_edge = (self.expanding_node, self.next_node)
+            node_data = state["node_data"]
+            in_edge_data = state["in_edge_data"]
+            out_edge_data = state["out_edge_data"]
+            node_module = node_data["module"]
+            in_edge_module = in_edge_data["module"]
+            out_edge_module = out_edge_data["module"]
+            self.dag.add_node(self.expanding_node, **node_data)
+            self.dag.add_edge(self.previous_node, self.expanding_node, **in_edge_data)
+            self.dag.add_edge(self.expanding_node, self.next_node, **out_edge_data)
+            self.dag._modules[self.expanding_node] = node_module
+            self.dag._modules[str(in_edge)] = in_edge_module
+            self.dag._modules[str(out_edge)] = out_edge_module
+            prev_node_module = self.dag.get_node_module(self.previous_node)
+            next_node_module = self.dag.get_node_module(self.next_node)
+            in_edge_module.previous_module = prev_node_module
+            in_edge_module.next_module = node_module
+            out_edge_module.previous_module = node_module
+            out_edge_module.next_module = next_node_module
+            node_module.previous_modules = [in_edge_module]
+            node_module.next_modules = [out_edge_module]
+            if in_edge_module not in prev_node_module.next_modules:
+                prev_node_module.next_modules.append(in_edge_module)
+            if out_edge_module not in next_node_module.previous_modules:
+                next_node_module.previous_modules.append(out_edge_module)
+            prev_node_module.update_size()
+            next_node_module.update_size()
+
+        if update_ancestors:
+            self.dag._get_ancestors(self.dag.root)
+        self.dag.set_growing_layers()
+
+    def _discard_stash(self) -> None:
+        """Release any stashed modules held by this candidate"""
+        self._stashed_state = None
+        if self in self.dag._stashed_expansions:
+            self.dag._stashed_expansions.remove(self)
+
     def delete(self) -> None:
         """Delete edges and nodes introduced by this expansion"""
-        if self.type == ExpansionType.NEW_EDGE:
+        if self._is_stashed:
+            self._discard_stash()
+        elif self.type == ExpansionType.NEW_EDGE:
             self.dag.remove_edge(self.previous_node, self.next_node)
         elif self.type == ExpansionType.NEW_NODE:
             self.dag.remove_node(self.expanding_node)
@@ -2116,43 +2403,51 @@ class Expansion:
         loss_fn : Callable
             loss function
         """
-        mask = self.create_mask()
+        was_stashed = self._is_stashed
+        if was_stashed:
+            self._restore(update_ancestors=False)
+        try:
+            mask = self.create_mask()
 
-        if train_dataloader is not None:
-            acc_train, loss_train = evaluate_extended_dataset(
-                model, train_dataloader, loss_fn=loss_fn, mask=mask
-            )
-            self.metrics["loss_train"] = loss_train
-            self.metrics["acc_train"] = acc_train
+            if train_dataloader is not None:
+                acc_train, loss_train = evaluate_extended_dataset(
+                    model, train_dataloader, loss_fn=loss_fn, mask=mask
+                )
+                self.metrics["loss_train"] = loss_train
+                self.metrics["acc_train"] = acc_train
 
-        if dev_dataloader is not None:
-            acc_dev, loss_dev = evaluate_extended_dataset(
-                model, dev_dataloader, loss_fn=loss_fn, mask=mask
-            )
-            self.metrics["loss_dev"] = loss_dev
-            self.metrics["acc_dev"] = acc_dev
+            if dev_dataloader is not None:
+                acc_dev, loss_dev = evaluate_extended_dataset(
+                    model, dev_dataloader, loss_fn=loss_fn, mask=mask
+                )
+                self.metrics["loss_dev"] = loss_dev
+                self.metrics["acc_dev"] = acc_dev
 
-        if val_dataloader is not None:
-            acc_val, loss_val = evaluate_extended_dataset(
-                model, val_dataloader, loss_fn=loss_fn, mask=mask
-            )
-            self.metrics["loss_val"] = loss_val
-            self.metrics["acc_val"] = acc_val
+            if val_dataloader is not None:
+                acc_val, loss_val = evaluate_extended_dataset(
+                    model, val_dataloader, loss_fn=loss_fn, mask=mask
+                )
+                self.metrics["loss_val"] = loss_val
+                self.metrics["acc_val"] = acc_val
 
-        edges = []
-        for prev_node, next_node in self.dag.edges:
-            if (prev_node, next_node) in self.new_edges or (
-                not self.dag.is_node_candidate(prev_node)
-                and not self.dag.is_node_candidate(next_node)
-                and not self.dag.is_edge_candidate(prev_node, next_node)
-            ):
-                edges.append((prev_node, next_node))
-        nb_params = self.dag.count_parameters(edges=edges)
-        self.metrics["nb_params"] = nb_params
-        if val_dataloader is not None:
-            self.metrics["BIC"] = compute_BIC(
-                nb_params, loss_val, n=len(val_dataloader.dataset)
-            )
+            edges = []
+            for prev_node, next_node in self.dag.edges:
+                if (prev_node, next_node) in self.new_edges or (
+                    not self.dag.is_node_candidate(prev_node)
+                    and not self.dag.is_node_candidate(next_node)
+                    and not self.dag.is_edge_candidate(prev_node, next_node)
+                ):
+                    edges.append((prev_node, next_node))
+            nb_params = self.dag.count_parameters(edges=edges)
+            self.metrics["nb_params"] = nb_params
+            if val_dataloader is not None:
+                assert isinstance(val_dataloader.dataset, Sized)
+                self.metrics["BIC"] = compute_BIC(
+                    nb_params, loss_val, n=len(val_dataloader.dataset)
+                )
+        finally:
+            if was_stashed:
+                self._stash(saved_ancestors=None)
 
     def __repr__(self) -> str:
         if self.type == ExpansionType.NEW_EDGE:
