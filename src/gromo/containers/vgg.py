@@ -22,6 +22,7 @@ from gromo.modules.linear_growing_module import LinearGrowingModule
 
 
 VggNormalizationType: TypeAlias = Literal["batch", "group"]
+VggDownsamplingType: TypeAlias = Literal["maxpool", "stride"]
 
 
 class _VGGStageBlock(nn.Module):
@@ -37,6 +38,8 @@ class _VGGStageBlock(nn.Module):
         growing_conv_type: type[Conv2dGrowingModule],
         device: torch.device | str | None,
         name: str,
+        stride: int = 1,
+        use_bias: bool = True,
     ) -> None:
         super().__init__()
         if len(stage_channels) != len(target_stage_channels):
@@ -64,8 +67,9 @@ class _VGGStageBlock(nn.Module):
                 in_channels=current_in_channels,
                 out_channels=out_channels,
                 kernel_size=3,
+                stride=stride if is_first_conv else 1,
                 padding=1,
-                use_bias=True,
+                use_bias=use_bias,
                 previous_module=None if is_first_conv else previous_growing_layer,
                 post_layer_function=post_layer_function,
                 allow_growing=not is_first_conv,
@@ -149,12 +153,21 @@ class VGG(SequentialGrowingModel):
     growing_conv_type : type[Conv2dGrowingModule]
         Type of convolutional growing module to use
         (e.g. ``RestrictedConv2dGrowingModule``, ``FullConv2dGrowingModule``).
+    downsampling : VggDownsamplingType
+        How the resolution is halved between two stages. ``"maxpool"`` uses the
+        MaxPool2d layers given by ``"M"`` in ``cfg``. ``"stride"`` replaces each
+        MaxPool2d located between two stages by a stride of 2 in the first
+        convolution of the next stage. A MaxPool2d after the last stage is kept in
+        both cases, as no convolution follows it.
+    use_bias : bool
+        Whether the convolutions and the fully-connected layers have a bias.
 
     Raises
     ------
     ValueError
         If ``number_of_fc_layers`` is not positive, ``fc_layer_width`` is not
         positive, ``initial_fc_layer_width`` is not positive,
+        ``downsampling`` is not supported,
         or ``target_cfg`` does not match the pooling structure of ``cfg``.
     """
 
@@ -175,6 +188,8 @@ class VGG(SequentialGrowingModel):
         input_spatial_shape: tuple[int, int] | None = None,
         device: torch.device | str | None = None,
         growing_conv_type: type[Conv2dGrowingModule] = RestrictedConv2dGrowingModule,
+        downsampling: VggDownsamplingType = "maxpool",
+        use_bias: bool = True,
     ) -> None:
         super().__init__(in_features=in_features, out_features=num_classes, device=device)
         if number_of_fc_layers <= 0:
@@ -186,6 +201,10 @@ class VGG(SequentialGrowingModel):
         if initial_fc_layer_width is not None and initial_fc_layer_width <= 0:
             raise ValueError(
                 f"initial_fc_layer_width must be > 0, got {initial_fc_layer_width}."
+            )
+        if downsampling not in ("maxpool", "stride"):
+            raise ValueError(
+                f"downsampling must be 'maxpool' or 'stride', got {downsampling!r}."
             )
 
         self.activation = activation.to(device)
@@ -236,6 +255,7 @@ class VGG(SequentialGrowingModel):
         in_channels = in_features
         current_stage_target_out_channels = in_features
         feature_module_index = 0
+        stride = 1
         for stage_index, (stage_channels, target_stage_channels, has_pool) in enumerate(
             feature_stages
         ):
@@ -247,7 +267,16 @@ class VGG(SequentialGrowingModel):
                 growing_conv_type=growing_conv_type,
                 device=self.device,
                 name=f"features.{feature_module_index}",
+                stride=stride,
+                use_bias=use_bias,
             )
+            if stride == 2 and current_spatial_shape is not None:
+                # 3x3 convolution with a padding of 1: the size is rounded up
+                current_spatial_shape = (
+                    (current_spatial_shape[0] + 1) // 2,
+                    (current_spatial_shape[1] + 1) // 2,
+                )
+            stride = 1
             self.stage_blocks.append(stage_block)
             self.features.append(stage_block)
             feature_module_index += 1
@@ -255,7 +284,10 @@ class VGG(SequentialGrowingModel):
             growable_layers.extend(stage_block.growable_layers)
             in_channels = stage_block.out_channels
             current_stage_target_out_channels = target_stage_channels[-1]
-            if has_pool:
+            is_last_stage = stage_index == len(feature_stages) - 1
+            if has_pool and downsampling == "stride" and not is_last_stage:
+                stride = 2
+            elif has_pool:
                 self.features.append(nn.MaxPool2d(kernel_size=2, stride=2))
                 feature_module_index += 1
                 if current_spatial_shape is not None:
@@ -295,7 +327,7 @@ class VGG(SequentialGrowingModel):
             linear = LinearGrowingModule(
                 in_features=layer_in_features,
                 out_features=layer_out_features,
-                use_bias=True,
+                use_bias=use_bias,
                 previous_module=previous_classifier_layer,
                 post_layer_function=post_layer_function,
                 allow_growing=(
@@ -378,7 +410,8 @@ class VGG(SequentialGrowingModel):
                     nn.init.constant_(module.bias, 0)
             elif isinstance(module, LinearGrowingModule):
                 nn.init.normal_(module.weight, 0, 0.01)
-                nn.init.constant_(module.bias, 0)
+                if module.bias is not None:
+                    nn.init.constant_(module.bias, 0)
 
     @staticmethod
     def _validate_normalization(
@@ -493,6 +526,8 @@ def init_full_vgg_structure(
     fc_layer_width: int = 4096,
     reduction_factor: float | None = 1 / 32,
     growing_conv_type: type[Conv2dGrowingModule] = RestrictedConv2dGrowingModule,
+    downsampling: VggDownsamplingType = "maxpool",
+    use_bias: bool = True,
 ) -> VGG:
     """Initialize a customizable VGG-style model with full stage/block control.
 
@@ -543,6 +578,12 @@ def init_full_vgg_structure(
         width unchanged for those layers.
     growing_conv_type : type[Conv2dGrowingModule]
         Convolution growing module type to instantiate.
+    downsampling : VggDownsamplingType
+        ``"maxpool"`` halves the resolution with a MaxPool2d after each stage.
+        ``"stride"`` uses a stride of 2 in the first convolution of every stage but
+        the first one instead; only the MaxPool2d before the classifier is kept.
+    use_bias : bool
+        Whether the convolutions and the fully connected layers have a bias.
 
     Returns
     -------
@@ -708,6 +749,8 @@ def init_full_vgg_structure(
         input_spatial_shape=input_shape[1:],
         device=device,
         growing_conv_type=growing_conv_type,
+        downsampling=downsampling,
+        use_bias=use_bias,
     )
 
 

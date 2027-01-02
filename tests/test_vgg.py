@@ -70,6 +70,32 @@ class TestVGG(TorchTestCase):
             if isinstance(module, LinearGrowingModule)
         ]
 
+    def _grow_each_layer_twice(self, model: VGG, input_size: int) -> None:
+        """Grow each growable layer by one neuron, layer by layer, twice."""
+        x = torch.randn(8, 3, input_size, input_size, device=global_device())
+        y = torch.randint(0, 10, (8,), device=global_device())
+        loss_fn = nn.CrossEntropyLoss(reduction="sum")
+        layers = model._growable_layers
+        self.assertGreaterEqual(len(layers), 2)
+        initial_in_channels = [layer.in_channels for layer in layers]
+
+        for _ in range(2):
+            for index in range(len(layers)):
+                model.set_growing_layers(index=index)
+                model.init_computation()
+                model.zero_grad()
+                loss_fn(model(x), y).backward()
+                model.update_computation()
+                model.compute_optimal_updates(maximum_added_neurons=1)
+                model.reset_computation()
+                model.select_update(layer_index=0)
+                model.set_scaling_factor(0.1)
+                model.apply_change()
+
+        for layer, initial in zip(layers, initial_in_channels, strict=True):
+            self.assertGreater(layer.in_channels, initial)
+        self.assertShapeEqual(model(x), (8, 10))
+
     @staticmethod
     def _copy_torchvision_vgg_weights(reference: nn.Module, model: VGG) -> None:
         reference_convs = [
@@ -1003,28 +1029,7 @@ class TestVGG(TorchTestCase):
                     device=global_device(),
                     growing_conv_type=conv_type,
                 )
-                x = torch.randn(8, 3, 16, 16, device=global_device())
-                y = torch.randint(0, 10, (8,), device=global_device())
-                loss_fn = nn.CrossEntropyLoss(reduction="sum")
-                layers = model._growable_layers
-                self.assertGreaterEqual(len(layers), 2)
-                initial_in_channels = [layer.in_channels for layer in layers]
-
-                for _ in range(2):
-                    for index in range(len(layers)):
-                        model.set_growing_layers(index=index)
-                        model.init_computation()
-                        model.zero_grad()
-                        loss_fn(model(x), y).backward()
-                        model.update_computation()
-                        model.compute_optimal_updates(maximum_added_neurons=1)
-                        model.reset_computation()
-                        model.select_update(layer_index=0)
-                        model.set_scaling_factor(0.1)
-                        model.apply_change()
-
-                for layer, initial in zip(layers, initial_in_channels, strict=True):
-                    self.assertGreater(layer.in_channels, initial)
+                self._grow_each_layer_twice(model, input_size=16)
 
     def test_initialize_weights_handles_conv_without_bias(self):
         """Test the conv initialization branch when a convolution has no bias."""
@@ -1134,3 +1139,159 @@ class TestVGG(TorchTestCase):
         x = torch.randn(2, 3, 32, 32, device=model.device)
         output = model(x)
         self.assertShapeEqual(output, (2, 11))
+
+    @staticmethod
+    def _small_vgg(**kwargs) -> VGG:
+        """Three-stage VGG used by the downsampling and bias tests."""
+        return init_full_vgg_structure(
+            **{
+                "input_shape": (3, 32, 32),
+                "out_features": 10,
+                "nb_stages": 3,
+                "number_of_conv_per_stage": (1, 2, 2),
+                "hidden_channels": (8, 16, 32),
+                "normalization": None,
+                "number_of_fc_layers": 1,
+                "device": global_device(),
+                **kwargs,
+            }
+        )
+
+    def test_default_downsampling_and_bias_keep_the_network(self):
+        """Test that the defaults build the same network as the explicit values."""
+        torch.manual_seed(0)
+        default_model = self._small_vgg()
+        torch.manual_seed(0)
+        explicit_model = self._small_vgg(downsampling="maxpool", use_bias=True)
+        default_state = default_model.state_dict()
+        explicit_state = explicit_model.state_dict()
+        self.assertEqual(list(default_state), list(explicit_state))
+        for name, tensor in default_state.items():
+            self.assertAllClose(tensor, explicit_state[name])
+        pools = [m for m in default_model.features if isinstance(m, nn.MaxPool2d)]
+        self.assertEqual(len(pools), 3)
+
+    def test_stride_downsampling(self):
+        """Test that ``downsampling="stride"`` replaces the MaxPool2d between stages."""
+        pool_model = self._small_vgg()
+        model = self._small_vgg(downsampling="stride")
+
+        # Only the MaxPool2d after the last stage is kept.
+        pools = [m for m in model.features if isinstance(m, nn.MaxPool2d)]
+        self.assertEqual(len(pools), 1)
+        self.assertIs(model.features[-1], pools[0])
+        # The first convolution of every stage but the first one has a stride of 2.
+        strides = [
+            tuple(conv.stride[0] for conv in stage.growing_modules)
+            for stage in model.stage_blocks
+        ]
+        self.assertEqual(strides, [(1,), (2, 1), (2, 1)])
+        self.assertEqual(
+            sum(p.numel() for p in model.parameters()),
+            sum(p.numel() for p in pool_model.parameters()),
+        )
+
+        # The classifier input size matches the features, also for odd input sizes
+        # (a stride-2 convolution rounds up, a MaxPool2d rounds down).
+        for input_shape in ((3, 32, 32), (3, 33, 47)):
+            with self.subTest(input_shape=input_shape):
+                model = self._small_vgg(input_shape=input_shape, downsampling="stride")
+                x = torch.randn(2, *input_shape, device=global_device())
+                self.assertEqual(
+                    tuple(model.features(x).shape[-2:]), model.final_spatial_shape
+                )
+                self.assertShapeEqual(model(x), (2, 10))
+        # 33 x 47 -> 17 x 24 -> 9 x 12 (stride-2 convolutions) -> 4 x 6 (MaxPool2d)
+        self.assertEqual(model.final_spatial_shape, (4, 6))
+
+    def test_stride_downsampling_direct_constructor(self):
+        """Test stride downsampling without a final pool or a known input size."""
+        no_trailing_pool_model = VGG(
+            cfg=[8, "M", 16],
+            in_features=3,
+            normalization=None,
+            num_classes=5,
+            number_of_fc_layers=1,
+            input_spatial_shape=(32, 32),
+            downsampling="stride",
+        )
+        self.assertFalse(
+            any(isinstance(m, nn.MaxPool2d) for m in no_trailing_pool_model.features)
+        )
+        self.assertEqual(no_trailing_pool_model.final_spatial_shape, (16, 16))
+        self.assertShapeEqual(
+            no_trailing_pool_model(
+                torch.randn(2, 3, 32, 32, device=no_trailing_pool_model.device)
+            ),
+            (2, 5),
+        )
+
+        no_spatial_shape_model = VGG(
+            cfg=[8, "M", 16, "M"],
+            in_features=3,
+            normalization=None,
+            num_classes=5,
+            number_of_fc_layers=1,
+            input_spatial_shape=None,
+            downsampling="stride",
+        )
+        self.assertEqual(no_spatial_shape_model.final_spatial_shape, (7, 7))
+        self.assertShapeEqual(
+            no_spatial_shape_model(
+                torch.randn(2, 3, 32, 32, device=no_spatial_shape_model.device)
+            ),
+            (2, 5),
+        )
+
+    def test_invalid_downsampling(self):
+        """Test that an unknown downsampling raises a ValueError."""
+        with self.assertRaises(ValueError):
+            self._small_vgg(downsampling="avgpool")
+        with self.assertRaises(ValueError):
+            VGG(cfg=[8, "M"], num_classes=5, downsampling="avgpool")
+
+    def test_without_bias(self):
+        """Test that ``use_bias=False`` removes every convolution and linear bias."""
+        with_bias = self._small_vgg(number_of_fc_layers=2, fc_layer_width=16)
+        model = self._small_vgg(number_of_fc_layers=2, fc_layer_width=16, use_bias=False)
+        layers = list(model._feature_growing_modules) + self._classifier_linears(model)
+        self.assertEqual(len(layers), 7)
+        for layer in layers:
+            self.assertFalse(layer.use_bias)
+            self.assertIsNone(layer.layer.bias)
+        n_biases = sum(
+            layer.layer.bias.numel()
+            for layer in list(with_bias._feature_growing_modules)
+            + self._classifier_linears(with_bias)
+        )
+        self.assertEqual(
+            sum(p.numel() for p in model.parameters()),
+            sum(p.numel() for p in with_bias.parameters()) - n_biases,
+        )
+        x = torch.randn(2, 3, 32, 32, device=global_device())
+        model(x).sum().backward()
+
+    def test_layer_by_layer_growth_with_stride_and_no_bias(self):
+        """Grow a VGG with stride downsampling and no bias, layer by layer, twice."""
+        for conv_type in (RestrictedConv2dGrowingModule, FullConv2dGrowingModule):
+            with self.subTest(conv_type=conv_type.__name__):
+                torch.manual_seed(0)
+                model = init_full_vgg_structure(
+                    input_shape=(3, 16, 16),
+                    out_features=10,
+                    nb_stages=2,
+                    number_of_conv_per_stage=(2, 3),
+                    hidden_channels=(16, 32),
+                    number_of_fc_layers=1,
+                    reduction_factor=0.25,
+                    normalization=None,
+                    device=global_device(),
+                    growing_conv_type=conv_type,
+                    downsampling="stride",
+                    use_bias=False,
+                )
+                self.assertEqual(
+                    [conv.stride[0] for conv in model._feature_growing_modules],
+                    [1, 1, 2, 1, 1],
+                )
+                self._grow_each_layer_twice(model, input_size=16)
