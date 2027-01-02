@@ -25,9 +25,9 @@
     </style>
   </noscript>
   
-  <!-- Loaded before other Sphinx assets -->
-  <link href="../_static/styles/theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
-<link href="../_static/styles/pydata-sphinx-theme.css?digest=635c5482e65e7b04ff08" rel="stylesheet" />
+  
+  <link href="../_static/styles/theme.css?digest=366ec14ee10bffa6bf17" rel=stylesheet>
+<link href="../_static/styles/pydata-sphinx-theme.css?digest=366ec14ee10bffa6bf17" rel=stylesheet>
 
     <link rel="stylesheet" type="text/css" href="../_static/pygments.css?v=03e43079" />
     <link rel="stylesheet" type="text/css" href="../_static/copybutton.css?v=76b2166b" />
@@ -38,11 +38,11 @@
     <link rel="stylesheet" type="text/css" href="../_static/sphinx-design.min.css?v=6a604523" />
     <link rel="stylesheet" type="text/css" href="../_static/css/custom.css?v=7c1988a6" />
   
-  <!-- So that users can add custom icons -->
-  <script defer src="../_static/scripts/fontawesome.js?digest=635c5482e65e7b04ff08"></script>
-  <!-- Pre-loaded scripts that we'll load fully later -->
-  <link rel="preload" as="script" href="../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08" />
-<link rel="preload" as="script" href="../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08" />
+  
+  <script defer src="../_static/scripts/fontawesome.js?digest=366ec14ee10bffa6bf17"></script>
+  
+  <link rel=preload as=script href="../_static/scripts/bootstrap.js?digest=366ec14ee10bffa6bf17">
+<link rel=preload as=script href="../_static/scripts/pydata-sphinx-theme.js?digest=366ec14ee10bffa6bf17">
 
     <script src="../_static/jquery.js?v=5d32c60e"></script>
     <script src="../_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
@@ -102,7 +102,8 @@
   
   
   
-  <dialog id="pst-search-dialog">
+  
+  <dialog id="pst-search-dialog" tabindex="-1">
     
 <form class="bd-search d-flex align-items-center"
       action="../search.html"
@@ -117,7 +118,7 @@
          autocorrect="off"
          autocapitalize="off"
          spellcheck="false"/>
-  <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd>K</kbd></span>
+  <span class="search-button__kbd-shortcut" aria-hidden="true"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd>K</kbd></span>
 </form>
   </dialog>
 
@@ -204,10 +205,10 @@
         <div class="navbar-item navbar-persistent--container">
           
 
-<button type="button" class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+<button type="button" class="btn search-button-field search-button__button pst-js-only" title="Search" aria-keyshortcuts="Control+K" data-bs-placement="bottom" data-bs-toggle="tooltip">
  <i class="fa-solid fa-magnifying-glass"></i>
  <span class="search-button__default-text">Search</span>
- <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
+ <span class="search-button__kbd-shortcut" aria-hidden="true"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
 </button>
         </div>
       
@@ -234,10 +235,10 @@
   
     <div class="navbar-persistent--mobile">
 
-<button type="button" class="btn search-button-field search-button__button pst-js-only" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+<button type="button" class="btn search-button-field search-button__button pst-js-only" title="Search" aria-keyshortcuts="Control+K" data-bs-placement="bottom" data-bs-toggle="tooltip">
  <i class="fa-solid fa-magnifying-glass"></i>
  <span class="search-button__default-text">Search</span>
- <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
+ <span class="search-button__kbd-shortcut" aria-hidden="true"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd class="kbd-shortcut__modifier">K</kbd></span>
 </button>
     </div>
   
@@ -1081,10 +1082,10 @@ Most important node: end@dag (bottleneck norm = 0.2741)
 Evaluating candidate: [Expansion]: New node 1@dag_a from start@dag to end@dag
   scaling=0.0  val_loss=5.7406
   scaling=0.1  val_loss=5.7340
-  scaling=0.1  val_loss=5.7143
-  scaling=0.5  val_loss=5.2590
-  scaling=1.0  val_loss=4.9636
-  =&gt; best scaling=1.0  val_loss=4.9636
+  scaling=0.1  val_loss=5.7142
+  scaling=0.5  val_loss=5.2577
+  scaling=1.0  val_loss=4.9620
+  =&gt; best scaling=1.0  val_loss=4.9620
 Chose option [Expansion]: New node 1@dag_a from start@dag to end@dag
 Model after growing:
 GraphModel(
@@ -1100,25 +1101,25 @@ GraphModel(
     )
   )
 )
-[GRO] Step 4  Test Loss: 4.9785 (-0.8830)
-[SGD] Step 5  Test Loss: 4.7046 (-0.2739)
-[SGD] Step 6  Test Loss: 4.6276 (-0.0769)
-[SGD] Step 7  Test Loss: 4.5889 (-0.0387)
-Most important node: 1@dag (bottleneck norm = 0.5510)
+[GRO] Step 4  Test Loss: 4.9813 (-0.8802)
+[SGD] Step 5  Test Loss: 4.7044 (-0.2769)
+[SGD] Step 6  Test Loss: 4.6257 (-0.0788)
+[SGD] Step 7  Test Loss: 4.5866 (-0.0391)
+Most important node: 1@dag (bottleneck norm = 0.5525)
 Evaluating candidate: [Expansion]: New node 2@dag_a from start@dag to 1@dag
-  scaling=0.0  val_loss=4.5192
-  scaling=0.1  val_loss=4.5224
-  scaling=0.1  val_loss=4.5310
-  scaling=0.5  val_loss=4.8464
-  scaling=1.0  val_loss=6.5332
-  =&gt; best scaling=0.0  val_loss=4.5192
+  scaling=0.0  val_loss=4.5131
+  scaling=0.1  val_loss=4.5152
+  scaling=0.1  val_loss=4.5202
+  scaling=0.5  val_loss=4.5647
+  scaling=1.0  val_loss=5.7081
+  =&gt; best scaling=0.0  val_loss=4.5131
 Evaluating candidate: [Expansion]: Expanding node 1@dag
-  scaling=0.0  val_loss=4.5192
-  scaling=0.1  val_loss=4.5201
-  scaling=0.1  val_loss=4.5217
-  scaling=0.5  val_loss=4.4868
-  scaling=1.0  val_loss=4.5080
-  =&gt; best scaling=0.5  val_loss=4.4868
+  scaling=0.0  val_loss=4.5131
+  scaling=0.1  val_loss=4.5138
+  scaling=0.1  val_loss=4.5148
+  scaling=0.5  val_loss=4.4776
+  scaling=1.0  val_loss=4.5101
+  =&gt; best scaling=0.5  val_loss=4.4776
 Chose option [Expansion]: Expanding node 1@dag
 Model after growing:
 GraphModel(
@@ -1134,75 +1135,88 @@ GraphModel(
     )
   )
 )
-[GRO] Step 8  Test Loss: 4.5389 (-0.0500)
-[SGD] Step 9  Test Loss: 4.4731 (-0.0658)
-[SGD] Step 10  Test Loss: 4.4461 (-0.0270)
-[SGD] Step 11  Test Loss: 4.4258 (-0.0203)
-Most important node: 1@dag (bottleneck norm = 0.6223)
+[GRO] Step 8  Test Loss: 4.5402 (-0.0464)
+[SGD] Step 9  Test Loss: 4.4828 (-0.0574)
+[SGD] Step 10  Test Loss: 4.4575 (-0.0253)
+[SGD] Step 11  Test Loss: 4.4381 (-0.0194)
+Most important node: 1@dag (bottleneck norm = 0.6242)
 Evaluating candidate: [Expansion]: New node 2@dag_a from start@dag to 1@dag
-  scaling=0.0  val_loss=4.3616
-  scaling=0.1  val_loss=4.3729
-  scaling=0.1  val_loss=4.4184
-  scaling=0.5  val_loss=8.1622
-  scaling=1.0  val_loss=43.3620
-  =&gt; best scaling=0.0  val_loss=4.3616
+  scaling=0.0  val_loss=4.3617
+  scaling=0.1  val_loss=4.3724
+  scaling=0.1  val_loss=4.4118
+  scaling=0.5  val_loss=7.6124
+  scaling=1.0  val_loss=38.1431
+  =&gt; best scaling=0.0  val_loss=4.3617
 Evaluating candidate: [Expansion]: Expanding node 1@dag
-  scaling=0.0  val_loss=4.3616
-  scaling=0.1  val_loss=4.3616
-  scaling=0.1  val_loss=4.3616
-  scaling=0.5  val_loss=4.4321
-  scaling=1.0  val_loss=6.5352
-  =&gt; best scaling=0.1  val_loss=4.3616
-Chose option [Expansion]: Expanding node 1@dag
+  scaling=0.0  val_loss=4.3617
+  scaling=0.1  val_loss=4.3632
+  scaling=0.1  val_loss=4.3662
+  scaling=0.5  val_loss=4.4268
+  scaling=1.0  val_loss=6.0091
+  =&gt; best scaling=0.0  val_loss=4.3617
+Chose option [Expansion]: New node 2@dag_a from start@dag to 1@dag
+/home/runner/work/gromo/gromo/src/gromo/modules/growing_module.py:2595: UserWarning: input_extension_scaling is null. The input extension will have no effect.
+  warnings.warn(
 Model after growing:
 GraphModel(
   (growing_dag): GrowingGraphNetwork(
     (loss_fn): MSELoss()
     (dag): GrowingDAG[dag](
-        Nodes (3):
+        Nodes (4):
                 start@dag (layer type: linear, hidden size: 10, activation: None)
                 end@dag (layer type: linear, hidden size: 3, activation: [SELU()])
-                1@dag (layer type: linear, hidden size: 30, activation: [Identity(), SELU()])
-        Edges (3):
-                start@dag-&gt;end@dag, start@dag-&gt;1@dag, 1@dag-&gt;end@dag
+                1@dag (layer type: linear, hidden size: 20, activation: [Identity(), SELU()])
+                2@dag (layer type: linear, hidden size: 10, activation: [Identity(), SELU()])
+        Edges (5):
+                start@dag-&gt;end@dag, start@dag-&gt;1@dag, start@dag-&gt;2@dag, 1@dag-&gt;end@dag, 2@dag-&gt;1@dag
     )
   )
 )
-[GRO] Step 12  Test Loss: 4.4266 (+0.0008)
-[SGD] Step 13  Test Loss: 4.4081 (-0.0185)
-[SGD] Step 14  Test Loss: 4.3922 (-0.0159)
-[SGD] Step 15  Test Loss: 4.3783 (-0.0138)
-Most important node: 1@dag (bottleneck norm = 0.6273)
-Evaluating candidate: [Expansion]: New node 2@dag_a from start@dag to 1@dag
+[GRO] Step 12  Test Loss: 4.4381 (+0.0000)
+[SGD] Step 13  Test Loss: 4.4214 (-0.0167)
+[SGD] Step 14  Test Loss: 4.4062 (-0.0152)
+[SGD] Step 15  Test Loss: 4.3921 (-0.0141)
+/home/runner/work/gromo/gromo/src/gromo/utils/tools.py:528: UserWarning: Using the pseudo-inverse for the computation of the optimal delta.
+  warn("Using the pseudo-inverse for the computation of the optimal delta.")
+Most important node: 1@dag (bottleneck norm = 0.6230)
+Evaluating candidate: [Expansion]: New node 3@dag_c from 2@dag to 1@dag
   scaling=0.0  val_loss=4.3174
-  scaling=0.1  val_loss=4.3241
-  scaling=0.1  val_loss=4.3439
-  scaling=0.5  val_loss=6.0057
-  scaling=1.0  val_loss=26.5978
+  scaling=0.1  val_loss=4.3177
+  scaling=0.1  val_loss=4.3188
+  scaling=0.5  val_loss=4.5424
+  scaling=1.0  val_loss=6.7203
   =&gt; best scaling=0.0  val_loss=4.3174
 Evaluating candidate: [Expansion]: Expanding node 1@dag
   scaling=0.0  val_loss=4.3174
-  scaling=0.1  val_loss=4.3178
-  scaling=0.1  val_loss=4.3182
-  scaling=0.5  val_loss=4.2590
-  scaling=1.0  val_loss=4.2395
-  =&gt; best scaling=1.0  val_loss=4.2395
+  scaling=0.1  val_loss=4.3179
+  scaling=0.1  val_loss=4.3192
+  scaling=0.5  val_loss=4.2908
+  scaling=1.0  val_loss=4.4014
+  =&gt; best scaling=0.5  val_loss=4.2908
+Evaluating candidate: [Expansion]: Expanding node 2@dag
+  scaling=0.0  val_loss=4.3174
+  scaling=0.1  val_loss=4.3246
+  scaling=0.1  val_loss=4.3617
+  scaling=0.5  val_loss=7.6708
+  scaling=1.0  val_loss=24.7317
+  =&gt; best scaling=0.0  val_loss=4.3174
 Chose option [Expansion]: Expanding node 1@dag
 Model after growing:
 GraphModel(
   (growing_dag): GrowingGraphNetwork(
     (loss_fn): MSELoss()
     (dag): GrowingDAG[dag](
-        Nodes (3):
+        Nodes (4):
                 start@dag (layer type: linear, hidden size: 10, activation: None)
                 end@dag (layer type: linear, hidden size: 3, activation: [SELU()])
-                1@dag (layer type: linear, hidden size: 40, activation: [Identity(), SELU()])
-        Edges (3):
-                start@dag-&gt;end@dag, start@dag-&gt;1@dag, 1@dag-&gt;end@dag
+                1@dag (layer type: linear, hidden size: 30, activation: [Identity(), SELU()])
+                2@dag (layer type: linear, hidden size: 10, activation: [Identity(), SELU()])
+        Edges (5):
+                start@dag-&gt;end@dag, start@dag-&gt;1@dag, start@dag-&gt;2@dag, 1@dag-&gt;end@dag, 2@dag-&gt;1@dag
     )
   )
 )
-[GRO] Step 16  Test Loss: 4.4620 (+0.0837)
+[GRO] Step 16  Test Loss: 4.3806 (-0.0116)
 </pre></div>
 </div>
 </section>
@@ -1319,7 +1333,7 @@ steps; stars (★) denote growth steps.</p>
 </span><a class="sphx-glr-backref-module-matplotlib-pyplot sphx-glr-backref-type-py-function reference external" href="https://matplotlib.org/stable/api/_as_gen/matplotlib.pyplot.show.html#matplotlib.pyplot.show" title="matplotlib.pyplot.show"><span class="n">plt</span><span class="o">.</span><span class="n">show</span></a><span class="p">(</span><span class="p">)</span><span class="w">
 </span><span class="nb">print</span><span class="p">(</span><span class="p">)</span><span class="w">
 </span></pre></div></div>
-<img src="../_images/sphx_glr_plot_growing_graph_tutorial_005.png" srcset="../_images/sphx_glr_plot_growing_graph_tutorial_005.png" alt="GrowingGraphNetwork — Test Loss and Capacity Evolution" class = "sphx-glr-single-img"/><p class="sphx-glr-timing"><strong>Total running time of the script:</strong> (0 minutes 32.630 seconds)</p>
+<img src="../_images/sphx_glr_plot_growing_graph_tutorial_005.png" srcset="../_images/sphx_glr_plot_growing_graph_tutorial_005.png" alt="GrowingGraphNetwork — Test Loss and Capacity Evolution" class = "sphx-glr-single-img"/><p class="sphx-glr-timing"><strong>Total running time of the script:</strong> (0 minutes 31.670 seconds)</p>
 <div class="sphx-glr-footer sphx-glr-footer-example docutils container" id="sphx-glr-download-auto-examples-plot-growing-graph-tutorial-py">
 <div class="sphx-glr-download sphx-glr-download-jupyter docutils container">
 <p><a class="reference download internal" download="" href="../_downloads/7031ea2c64cf5258aa3424c20fbb0e4a/plot_growing_graph_tutorial.ipynb"><code class="xref download docutils literal notranslate"><span class="pre">Download</span> <span class="pre">Jupyter</span> <span class="pre">notebook:</span> <span class="pre">plot_growing_graph_tutorial.ipynb</span></code></a></p>
@@ -1409,9 +1423,9 @@ steps; stars (★) denote growth steps.</p>
     </div>
   </div>
   
-  <!-- Scripts loaded after <body> so the DOM is not blocked -->
-  <script defer src="../_static/scripts/bootstrap.js?digest=635c5482e65e7b04ff08"></script>
-<script defer src="../_static/scripts/pydata-sphinx-theme.js?digest=635c5482e65e7b04ff08"></script>
+  
+  <script defer src="../_static/scripts/bootstrap.js?digest=366ec14ee10bffa6bf17"></script>
+<script defer src="../_static/scripts/pydata-sphinx-theme.js?digest=366ec14ee10bffa6bf17"></script>
 
   <footer class="bd-footer">
 <div class="bd-footer__inner bd-page-width">
@@ -1422,7 +1436,7 @@ steps; stars (★) denote growth steps.</p>
 
   <p class="copyright">
     
-      © Copyright 2024-2026 GroMo contributors.
+      © Copyright 2024-2027 GroMo contributors.
       <br/>
     
   </p>
@@ -1437,7 +1451,7 @@ steps; stars (★) denote growth steps.</p>
         <div class="footer-item">
 <p class="theme-version">
   <!-- # L10n: Setting the PST URL as an argument as this does not need to be localized -->
-  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.25.0.
+  Built with the <a href="https://pydata-sphinx-theme.readthedocs.io/en/stable/index.html">PyData Sphinx Theme</a> 0.26.0.
 </p></div>
       
     </div>
