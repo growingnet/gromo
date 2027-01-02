@@ -26,19 +26,19 @@ repos:
     rev: 1.21.0
     hooks:
       - id: blacken-docs
-        additional_dependencies: [ black==26.10.1 ]
+        additional_dependencies: [ black==26.12.0 ]
         args: ["-l", "90"]
         exclude: ^.github/
 
 
   - repo: https://github.com/jsh9/pydoclint
-    rev: 0.12.0
+    rev: 0.12.1
     hooks:
       - id: pydoclint
         exclude: ^docs/|^setup\.py$|^tests/
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.6
+    rev: v0.17.8
     hooks:
       - id: ruff-check
         args: ["--fix", "--output-format=full"]
@@ -52,7 +52,7 @@ repos:
   # `pre-commit run ty --hook-stage manual`. CI reports its diagnostics on the
   # lines changed by a pull request (.github/workflows/ty.yml).
   - repo: https://github.com/astral-sh/ty-pre-commit
-    rev: v0.0.112
+    rev: v1.5.0
     hooks:
       - id: ty
         stages: [manual]
