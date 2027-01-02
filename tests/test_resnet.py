@@ -299,6 +299,39 @@ class TestResNet(TorchTestCase):
         loss = output.sum()
         loss.backward()  # Check that backward pass works without error
 
+    def test_zero_width_blocks_update_pre_activation_batch_norm(self):
+        """Blocks with no hidden channels update the running statistics of their
+        pre-activation BatchNorm in training mode, so that their first growth,
+        computed in eval mode, sees normalized inputs."""
+        model = init_full_resnet_structure(
+            input_shape=(3, 32, 32),
+            out_features=10,
+            number_of_blocks_per_stage=2,
+            hidden_channels=(0, 0),
+            inplanes=8,
+            nb_stages=2,
+            use_preactivation=True,
+        )
+        batch_norms = [
+            module
+            for stage in model.stages  # type: ignore
+            for block in stage
+            for module in block.pre_activation.modules()
+            if isinstance(module, torch.nn.BatchNorm2d)
+        ]
+        self.assertEqual(len(batch_norms), 4)
+
+        x = torch.randn(4, 3, 32, 32, device=global_device())
+        model.train()
+        model(x)
+        for batch_norm in batch_norms:
+            self.assertEqual(batch_norm.num_batches_tracked.item(), 1)
+
+        model.eval()
+        model(x)
+        for batch_norm in batch_norms:
+            self.assertEqual(batch_norm.num_batches_tracked.item(), 1)
+
     def test_normalization_configuration_forward(self):
         """Test forward passes with no normalization and custom BatchNorm kwargs."""
         device = global_device()
